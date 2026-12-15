@@ -374,6 +374,132 @@ func WriteLock(library string, overrides map[string]map[string]string, hashes ma
 	return lib.WriteLF(LockPath(library), string(payload)+"\n")
 }
 
+// Selection 是技能声明对一个包的选择。All 为真时保留技能库锁定里该包的全部技能。
+type Selection struct {
+	All    bool
+	Skills map[string]bool
+}
+
+type selectionSkill struct {
+	URL string `json:"url"`
+}
+
+type selectionEntry struct {
+	Kind   string                    `json:"kind"`
+	URL    []SourceURL               `json:"url,omitempty"`
+	Skills map[string]selectionSkill `json:"skills"`
+}
+
+type selectionFile struct {
+	Version int                       `json:"version"`
+	Packs   map[string]selectionEntry `json:"packs"`
+}
+
+// WriteSelectionLock 按技能声明重写 dir 里的 skill-lock.json，不改技能库锁定。
+// 磁盘上没有的包不写。技能库锁定里没有、但磁盘上有的包记为 locale。
+func WriteSelectionLock(dir, library string, picks map[string]Selection) (string, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	data := readLock(library)
+	packs := map[string]selectionEntry{}
+	for name, pick := range picks {
+		if !lib.IsDir(filepath.Join(library, name)) {
+			continue
+		}
+		entry, ok := data.Packs[name]
+		if !ok || recordedKind(entry) != "remote" {
+			packs[name] = selectionEntry{Kind: "locale", Skills: map[string]selectionSkill{}}
+			continue
+		}
+		skills := map[string]selectionSkill{}
+		if entry.Skills != nil {
+			if pick.All {
+				for skill, rec := range entry.Skills {
+					skills[skill] = selectionSkill{URL: rec.URL}
+				}
+			} else {
+				for skill := range pick.Skills {
+					rec, found := entry.Skills[skill]
+					if !found {
+						continue
+					}
+					skills[skill] = selectionSkill{URL: rec.URL}
+				}
+			}
+		}
+		var urls []SourceURL
+		if len(entry.URL) > 0 {
+			urls = append(urls, entry.URL...)
+		}
+		packs[name] = selectionEntry{Kind: "remote", URL: urls, Skills: skills}
+	}
+	payload, err := json.MarshalIndent(selectionFile{Version: lockVersion, Packs: packs}, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, lib.DeclaredLockName)
+	if err := lib.WriteLF(path, string(payload)+"\n"); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// DeclaredSource 是工作区或全局工作区锁定里一个包的安装地址和技能名。
+type DeclaredSource struct {
+	URLs   []SourceURL
+	Skills []string
+}
+
+// ReadDeclaredSources 读取 skill-lock.json。文件不存在时没有可安装项。
+// locale 和没有安装地址的包不返回。
+func ReadDeclaredSources(path string) (map[string]DeclaredSource, error) {
+	if !lib.IsFile(path) {
+		return nil, nil
+	}
+	raw, err := lib.ReadText(path)
+	if err != nil {
+		return nil, err
+	}
+	var data selectionFile
+	if err := json.Unmarshal([]byte(raw), &data); err != nil {
+		return nil, fmt.Errorf("无法读取 %s", path)
+	}
+	if data.Packs == nil {
+		return map[string]DeclaredSource{}, nil
+	}
+	out := map[string]DeclaredSource{}
+	for name, entry := range data.Packs {
+		if entry.Kind == "locale" {
+			continue
+		}
+		var urls []SourceURL
+		for _, item := range entry.URL {
+			if item.URL == "" || (item.Kind != "pack" && item.Kind != "pick") {
+				continue
+			}
+			urls = append(urls, item)
+		}
+		if len(urls) == 0 {
+			continue
+		}
+		skills := make([]string, 0, len(entry.Skills))
+		for skill := range entry.Skills {
+			skills = append(skills, skill)
+		}
+		lib.SortFold(skills)
+		out[name] = DeclaredSource{URLs: urls, Skills: skills}
+	}
+	return out, nil
+}
+
+func recordedKind(entry lockEntry) string {
+	if entry.Kind == "remote" || entry.Kind == "locale" {
+		return entry.Kind
+	}
+	return outerKind(entry.Skills, entry.URL)
+}
+
 func outerKind(skills map[string]skillLock, urls []SourceURL) string {
 	if len(urls) > 0 {
 		return "remote"

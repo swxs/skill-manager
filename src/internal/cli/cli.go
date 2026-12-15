@@ -674,6 +674,124 @@ func isUserHome(root string) bool {
 	return lib.SamePath(root, home)
 }
 
+func splitDeclared(entry string) (string, string, bool) {
+	packName, skillName := entry, ""
+	if i := strings.Index(entry, ":"); i >= 0 {
+		packName = strings.TrimSpace(entry[:i])
+		skillName = strings.TrimSpace(entry[i+1:])
+	} else {
+		packName = strings.TrimSpace(entry)
+	}
+	if !lib.ValidName(packName) || (skillName != "" && !lib.ValidName(skillName)) {
+		return "", "", false
+	}
+	return packName, skillName, true
+}
+
+func declaredMixedSplit(library, packName string) bool {
+	pack := filepath.Join(library, packName)
+	if !lib.IsDir(pack) {
+		return false
+	}
+	info, err := lib.Inspect(pack)
+	return err == nil && info.Kind == "mixed"
+}
+
+func declarationPicks(library string, entries []string) map[string]gitpack.Selection {
+	picks := map[string]gitpack.Selection{}
+	for _, entry := range entries {
+		packName, skillName, ok := splitDeclared(entry)
+		if !ok {
+			continue
+		}
+		if skillName != "" && declaredMixedSplit(library, packName) {
+			continue
+		}
+		cur := picks[packName]
+		if skillName == "" {
+			cur.All = true
+			cur.Skills = nil
+		} else if !cur.All {
+			if cur.Skills == nil {
+				cur.Skills = map[string]bool{}
+			}
+			cur.Skills[skillName] = true
+		}
+		picks[packName] = cur
+	}
+	return picks
+}
+
+func declaredSelectionMissing(library, packName string, pick gitpack.Selection, lockedSkills []string) bool {
+	pack := filepath.Join(library, packName)
+	if !lib.IsDir(pack) {
+		return true
+	}
+	info, err := lib.Inspect(pack)
+	if err != nil {
+		return true
+	}
+	if info.Kind == "mixed" {
+		return false
+	}
+	wanted := lockedSkills
+	if !pick.All {
+		wanted = make([]string, 0, len(pick.Skills))
+		for name := range pick.Skills {
+			wanted = append(wanted, name)
+		}
+	}
+	for _, name := range wanted {
+		if info.Members[name] == "" {
+			return true
+		}
+	}
+	return false
+}
+
+func installDeclaredMissing(library string, entries []string, lockPath string) int {
+	sources, err := gitpack.ReadDeclaredSources(lockPath)
+	if err != nil {
+		fmt.Println(err.Error())
+		return 1
+	}
+	if len(sources) == 0 {
+		return 0
+	}
+	picks := declarationPicks(library, entries)
+	names := make([]string, 0, len(picks))
+	for name := range picks {
+		names = append(names, name)
+	}
+	lib.SortFold(names)
+	code := 0
+	for _, name := range names {
+		source, ok := sources[name]
+		if !ok || len(source.URLs) == 0 {
+			continue
+		}
+		if !declaredSelectionMissing(library, name, picks[name], source.Skills) {
+			continue
+		}
+		for _, item := range source.URLs {
+			if next := installSpec(library, item.URL, name, false); next > code {
+				code = next
+			}
+		}
+	}
+	return code
+}
+
+func writeDeclaredLock(dir, library string, entries []string) int {
+	path, err := gitpack.WriteSelectionLock(dir, library, declarationPicks(library, entries))
+	if err != nil {
+		fmt.Println(err.Error())
+		return 1
+	}
+	fmt.Printf("lock: %s\n", path)
+	return 0
+}
+
 func cmdSync(library string, roots []string) int {
 	code := 0
 	syncedGlobal := false
@@ -713,6 +831,16 @@ func cmdSync(library string, roots []string) int {
 			code = 2
 			continue
 		}
+		lockDir := filepath.Join(root, ".agents")
+		installCode := installDeclaredMissing(library, entries, filepath.Join(lockDir, lib.DeclaredLockName))
+		if installCode > code {
+			code = installCode
+		}
+		if installCode == 0 {
+			if next := writeDeclaredLock(lockDir, library, entries); next > code {
+				code = next
+			}
+		}
 		desired, problems, covered, err := workspacePlan(library, entries)
 		if err != nil {
 			fmt.Printf("global 配置无法读取: %s\n", err.Error())
@@ -744,9 +872,24 @@ func cmdSyncGlobal(library string) int {
 		fmt.Printf("配置无法读取: %s\n", err.Error())
 		return 2
 	}
+	home, homeErr := lib.AgentHome()
+	code := 0
+	if homeErr == nil {
+		installCode := installDeclaredMissing(library, entries, filepath.Join(home, lib.DeclaredLockName))
+		if installCode > code {
+			code = installCode
+		}
+		if installCode == 0 {
+			if next := writeDeclaredLock(home, library, entries); next > code {
+				code = next
+			}
+		}
+	}
 	desired, problems := link.Resolve(library, entries)
-	home, _ := lib.AgentHome()
-	return link.Apply(home, desired, problems, true, nil, target, false, library)
+	if next := link.Apply(home, desired, problems, true, nil, target, false, library); next > code {
+		code = next
+	}
+	return code
 }
 
 func printProblems(problems []string) {

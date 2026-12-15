@@ -94,6 +94,8 @@ macOS / Linux：
 
 `.skill-lock.json` 是磁盘索引，版本 2。每个包的 `kind` 是 `remote` 或 `locale`。`locale` 没有 `url`。`remote` 的 `url` 是安装地址列表，每一项是完整地址，自己的 `kind` 为 `pack` 或 `pick`。`pack` 指向一个目录：该目录没有 `SKILL.md`，直接子目录里有。升级这个包时，补上该目录里新出现的技能文件夹。`pick` 指向一个技能文件夹，升级只更新它。同一个包可以同时有这两种地址。`skills` 是技能文件夹名到安装地址和 Git 树哈希。树哈希与远端该路径的 tree SHA 相同。没有安装地址的技能文件夹不写入。`install`（除非 `--unlock`）、`upgrade` 与 `lock` 会更新索引。`lock` 按磁盘重写，并给有安装地址的技能文件夹写上树哈希，已有的 `url` 列表保留。`upgrade` 按 `url` 里的仓库和分支克隆，同一仓库同一分支只克隆一次。先取远端树哈希，相同则不下载文件；没有哈希或树哈希不同则下载并覆盖。远端没有的技能文件夹留在库里。`remove` 不更新索引。
 
+工作区 `sync` 在读到技能声明后重写 `.agents/skill-lock.json`。`sync --global` 重写全局工作区的 `skill-lock.json`，与 `skills.json` 同级。声明不存在或读失败时不改这份文件。版本同样是 2。只写入技能库磁盘上存在的包。`locale` 只记 `kind`，`skills` 为空，不写 `url`。`remote` 的 `url` 从技能库锁定原样复制；`skills` 只保留声明里选中、且技能库锁定里有的技能文件夹，每项只留 `url`，不写树哈希。声明是包名则留下该包在技能库锁定里的全部技能；声明是 `包名:技能名` 则只留这些。技能库锁定里没有、但磁盘上有的包记为 `locale`。这份文件可以提交，不写入 `.git/info/exclude`。声明读成功且已有这份文件时，技能库里缺少声明中的包或技能文件夹，会先按该包的 `url` 安装，成功后再重写锁定并链出。安装失败则不重写这份文件。`locale` 和没有 `url` 的包不安装。`sync --global` 对全局工作区的 `skill-lock.json` 同样处理。
+
 省略 `--package` 时，点名一个技能文件夹，或地址就是 `skills` 目录时，仍用仓库名推导包名。地址指向 `skills` 下面的这种目录时，默认包名是推导名加 `-` 和该目录名。`--package` 把这次地址追加到指定包，不替换已有地址。
 
 ## 配置格式
@@ -115,6 +117,7 @@ macOS / Linux：
 - 目标路径已经是真实目录时跳过。`sync --global` 不会删除或覆盖真实目录。
 - global 配置里的技能名会盖住仓库同名链接：仓库 `sync` 不新建这些名字，并删掉仓库里已有的同名链接。`status` 用同一套规则判断是否对齐。
 - 仓库 `sync` 会维护该仓库 `.git/info/exclude` 里由本工具管理的一段，把新链入的 `.agents/skills/<名字>` 排除出版本库。`sync --global` 不改 exclude。
+- 工作区 `sync` 重写 `.agents/skill-lock.json`，`sync --global` 重写全局工作区的 `skill-lock.json`。可以提交，不写入 exclude。
 - 配置里去掉的链接，下次 `sync` 时删除。
 - 新链入的技能从下一次 Agent 对话开始可用。
 
