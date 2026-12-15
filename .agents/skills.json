@@ -1,0 +1,2 @@
+// 启用的技能包。包名加载整包，包名:技能名 只加载一个。运行 /skill-manager sync。
+["mattpocock"]

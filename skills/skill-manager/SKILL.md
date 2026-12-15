@@ -1,6 +1,6 @@
 ---
 name: skill-manager
-version: v0.5.5
+version: v0.6.0
 description: >-
   Manages the skill library at ~/.agents/skill-library and links skills
   from a workspace or global-workspace skills.json. Use when the user runs
@@ -59,6 +59,10 @@ macOS / Linux：
 
 `add` 和 `remove` 只改技能声明。声明改完后再 `sync`，链接才会变。没有从技能库删除整个包的命令。
 
+`sync` 在技能声明读成功后，重写旁边的 `skill-lock.json`。工作区是 `.agents/skill-lock.json`，全局工作区是 `~/.agents/skill-lock.json`。可以提交，不写入 exclude。声明不存在或读失败时不改这个文件。`locale` 只记 `kind`。`remote` 的 `url` 从技能库锁定原样复制，`skills` 只留声明选中的技能文件夹，不写树哈希。
+
+已有 `skill-lock.json` 且技能库里缺少声明中的包或技能文件夹时，`sync` 先按该包的 `url` 安装，成功后再重写锁定并链出。安装失败则不重写这个文件，已经在技能库里的技能仍然链出。`locale` 和没有 `url` 的包不安装。`sync --global` 同样处理全局工作区的这份文件。
+
 把脚本输出告诉用户。退出码不是 0 时停住，不要自行补链、覆盖真实目录或删除技能库里的包。
 
 ## search
@@ -102,6 +106,8 @@ macOS / Linux：
 ## 链出
 
 同名技能报冲突并跳过，不覆盖、不加前缀。目标已是真实目录则跳过，`sync --global` 不删除、不覆盖。
+
+工作区 `sync` 与 `sync --global` 还会重写各自的 `skill-lock.json`。链接被跳过时这份文件仍按技能声明重写。技能库里缺少声明中的包或技能时，先按这份文件的包级 `url` 安装，安装成功才重写。
 
 全局工作区技能声明里的技能名盖住工作区里的同名链接：工作区 `sync` 不新建这些名字，并删掉工作区里已有的同名链接。`status` 用同一套规则判断是否对齐。当前目录是用户主目录时，`status` 只看全局工作区，`sync` 按 `sync --global` 处理。
 

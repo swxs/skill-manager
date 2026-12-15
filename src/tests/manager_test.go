@@ -1630,3 +1630,496 @@ func TestGitInstallAdoptsRemote(t *testing.T) {
 		t.Fatal(pack)
 	}
 }
+
+func declaredPack(t *testing.T, lock map[string]any, name string) map[string]any {
+	t.Helper()
+	packs, _ := lock["packs"].(map[string]any)
+	pack, ok := packs[name].(map[string]any)
+	if !ok {
+		t.Fatalf("missing pack %s in %#v", name, packs)
+	}
+	return pack
+}
+
+func assertLocaleDeclared(t *testing.T, pack map[string]any) {
+	t.Helper()
+	skills, ok := pack["skills"].(map[string]any)
+	if pack["kind"] != "locale" || !ok || len(skills) != 0 {
+		t.Fatal(pack)
+	}
+	if _, ok := pack["url"]; ok {
+		t.Fatal(pack)
+	}
+}
+
+func assertDeclaredSkill(t *testing.T, pack map[string]any, name, url string) {
+	t.Helper()
+	skills, _ := pack["skills"].(map[string]any)
+	rec, ok := skills[name].(map[string]any)
+	if !ok || rec["url"] != url || len(rec) != 1 {
+		t.Fatalf("%s %#v", name, skills)
+	}
+}
+
+func readDeclaredLock(t *testing.T, path string) (map[string]any, []byte) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte("\r")) || !bytes.HasSuffix(raw, []byte("\n")) || bytes.Contains(raw, []byte("hash")) {
+		t.Fatal(string(raw))
+	}
+	var lock map[string]any
+	if err := json.Unmarshal(raw, &lock); err != nil {
+		t.Fatal(err)
+	}
+	if lock["version"] != float64(2) {
+		t.Fatal(lock["version"])
+	}
+	return lock, raw
+}
+
+func TestSyncWritesDeclaredLock(t *testing.T) {
+	root, _, library := withHome(t)
+	writeSkill(t, filepath.Join(library, "widgets", "alpha"))
+	writeSkill(t, filepath.Join(library, "widgets", "beta"))
+	writeSkill(t, filepath.Join(library, "gadgets", "one"))
+	writeSkill(t, filepath.Join(library, "gadgets", "two"))
+	writeSkill(t, filepath.Join(library, "aliyun-sls", "prelog"))
+	writeSkill(t, filepath.Join(library, "unlocked", "solo"))
+	writeSkill(t, filepath.Join(library, "legacy", "old"))
+	writeSkill(t, filepath.Join(library, "combo"))
+	writeSkill(t, filepath.Join(library, "combo", "child"))
+	libraryLock := `{
+  "version": 2,
+  "packs": {
+    "widgets": {
+      "kind": "remote",
+      "url": [
+        {"url": "https://github.com/acme/widgets/tree/main/skills", "kind": "pack"},
+        {"url": "https://github.com/acme/widgets/tree/main/skills/beta", "kind": "pick"}
+      ],
+      "skills": {
+        "alpha": {"url": "https://github.com/acme/widgets/tree/main/skills/alpha", "hash": "aaa"},
+        "beta": {"url": "https://github.com/acme/widgets/tree/main/skills/beta", "hash": "bbb"}
+      }
+    },
+    "gadgets": {
+      "kind": "remote",
+      "url": [
+        {"url": "https://github.com/acme/gadgets/tree/main/skills", "kind": "pack"}
+      ],
+      "skills": {
+        "one": {"url": "https://github.com/acme/gadgets/tree/main/skills/one", "hash": "ccc"},
+        "two": {"url": "https://github.com/acme/gadgets/tree/main/skills/two", "hash": "ddd"}
+      }
+    },
+    "aliyun-sls": {"kind": "locale", "skills": {}},
+    "legacy": {
+      "kind": "pack",
+      "skills": {
+        "old": {"url": "https://github.com/acme/legacy/tree/main/skills/old", "hash": "eee"}
+      }
+    }
+  }
+}
+`
+	if err := os.WriteFile(filepath.Join(library, ".skill-lock.json"), []byte(libraryLock), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(filepath.Join(library, ".skill-lock.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := filepath.Join(root, "repo")
+	if err := os.MkdirAll(filepath.Join(repo, ".agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "init", "-q")
+	selection := filepath.Join(repo, ".agents", "skills.json")
+	declared := filepath.Join(repo, ".agents", lib.DeclaredLockName)
+	body := "[\"widgets:alpha\", \"gadgets\", \"aliyun-sls:prelog\", \"unlocked\", \"missing\", \"combo:child\", \"bad/name\", \"legacy\"]\n"
+	if err := os.WriteFile(selection, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, output := runCLI(t, library, "sync", "--root", repo)
+	if code != 1 || !bytes.Contains([]byte(output), []byte("库中没有包")) || !bytes.Contains([]byte(output), []byte("混合包不能单拆")) || !bytes.Contains([]byte(output), []byte("lock: "+declared)) {
+		t.Fatal(code, output)
+	}
+	after, err := os.ReadFile(filepath.Join(library, ".skill-lock.json"))
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal(err)
+	}
+	lock, raw := readDeclaredLock(t, declared)
+	packs := lock["packs"].(map[string]any)
+	if len(packs) != 5 {
+		t.Fatal(packs)
+	}
+	if _, ok := packs["missing"]; ok {
+		t.Fatal(packs)
+	}
+	if _, ok := packs["combo"]; ok {
+		t.Fatal(packs)
+	}
+	widgets := declaredPack(t, lock, "widgets")
+	urls, _ := widgets["url"].([]any)
+	if widgets["kind"] != "remote" || len(urls) != 2 {
+		t.Fatal(widgets)
+	}
+	if urls[0].(map[string]any)["url"] != "https://github.com/acme/widgets/tree/main/skills" || urls[0].(map[string]any)["kind"] != "pack" {
+		t.Fatal(urls)
+	}
+	if urls[1].(map[string]any)["url"] != "https://github.com/acme/widgets/tree/main/skills/beta" || urls[1].(map[string]any)["kind"] != "pick" {
+		t.Fatal(urls)
+	}
+	skills, _ := widgets["skills"].(map[string]any)
+	if len(skills) != 1 {
+		t.Fatal(skills)
+	}
+	assertDeclaredSkill(t, widgets, "alpha", "https://github.com/acme/widgets/tree/main/skills/alpha")
+	gadgets := declaredPack(t, lock, "gadgets")
+	gurls, _ := gadgets["url"].([]any)
+	if gadgets["kind"] != "remote" || len(gurls) != 1 {
+		t.Fatal(gadgets)
+	}
+	gskills, _ := gadgets["skills"].(map[string]any)
+	if len(gskills) != 2 {
+		t.Fatal(gskills)
+	}
+	assertDeclaredSkill(t, gadgets, "one", "https://github.com/acme/gadgets/tree/main/skills/one")
+	assertDeclaredSkill(t, gadgets, "two", "https://github.com/acme/gadgets/tree/main/skills/two")
+	assertLocaleDeclared(t, declaredPack(t, lock, "aliyun-sls"))
+	assertLocaleDeclared(t, declaredPack(t, lock, "unlocked"))
+	legacy := declaredPack(t, lock, "legacy")
+	if legacy["kind"] != "remote" {
+		t.Fatal(legacy)
+	}
+	if _, ok := legacy["url"]; ok {
+		t.Fatal(legacy)
+	}
+	assertDeclaredSkill(t, legacy, "old", "https://github.com/acme/legacy/tree/main/skills/old")
+	for _, name := range []string{"alpha", "one", "two", "prelog", "solo", "old"} {
+		if symlink.Target(filepath.Join(repo, ".agents", "skills", name)) == "" {
+			t.Fatal("missing link", name)
+		}
+	}
+	if symlink.Target(filepath.Join(repo, ".agents", "skills", "beta")) != "" {
+		t.Fatal("beta linked")
+	}
+	exclude, err := os.ReadFile(filepath.Join(repo, ".git", "info", "exclude"))
+	if err != nil || bytes.Contains(exclude, []byte("skill-lock.json")) || !bytes.Contains(exclude, []byte(".agents/skills/alpha")) || !bytes.Contains(exclude, []byte(".agents/skills/one")) {
+		t.Fatal(err, string(exclude))
+	}
+	if bytes.Contains(raw, []byte("aaa")) || bytes.Contains(raw, []byte("bbb")) {
+		t.Fatal(string(raw))
+	}
+
+	next := "[\"widgets:alpha\", \"widgets:beta\"]\n"
+	if err := os.WriteFile(selection, []byte(next), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, output = runCLI(t, library, "sync", "--root", repo)
+	if code != 0 {
+		t.Fatal(code, output)
+	}
+	lock, _ = readDeclaredLock(t, declared)
+	packs = lock["packs"].(map[string]any)
+	if len(packs) != 1 {
+		t.Fatal(packs)
+	}
+	widgets = declaredPack(t, lock, "widgets")
+	wskills, _ := widgets["skills"].(map[string]any)
+	if len(wskills) != 2 {
+		t.Fatal(wskills)
+	}
+	assertDeclaredSkill(t, widgets, "alpha", "https://github.com/acme/widgets/tree/main/skills/alpha")
+	assertDeclaredSkill(t, widgets, "beta", "https://github.com/acme/widgets/tree/main/skills/beta")
+	if symlink.Target(filepath.Join(repo, ".agents", "skills", "one")) != "" || symlink.Target(filepath.Join(repo, ".agents", "skills", "beta")) == "" {
+		t.Fatal("links not rewritten")
+	}
+
+	if err := os.WriteFile(selection, []byte("[\"widgets:gamma\"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(declared); err != nil {
+		t.Fatal(err)
+	}
+	code, output = runCLI(t, library, "sync", "--root", repo)
+	if code != 1 || !bytes.Contains([]byte(output), []byte("没有技能 gamma")) {
+		t.Fatal(code, output)
+	}
+	lock, _ = readDeclaredLock(t, declared)
+	widgets = declaredPack(t, lock, "widgets")
+	urls, _ = widgets["url"].([]any)
+	wskills, _ = widgets["skills"].(map[string]any)
+	if widgets["kind"] != "remote" || len(urls) != 2 || len(wskills) != 0 {
+		t.Fatal(widgets)
+	}
+
+	if err := os.WriteFile(selection, []byte("[]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, output = runCLI(t, library, "sync", "--root", repo)
+	if code != 0 {
+		t.Fatal(code, output)
+	}
+	raw, err = os.ReadFile(declared)
+	if err != nil || string(raw) != "{\n  \"version\": 2,\n  \"packs\": {}\n}\n" {
+		t.Fatal(err, string(raw))
+	}
+}
+
+func TestSyncGlobalWritesDeclaredLock(t *testing.T) {
+	root, home, library := withHome(t)
+	writeSkill(t, filepath.Join(library, "widgets", "alpha"))
+	writeSkill(t, filepath.Join(library, "widgets", "beta"))
+	libraryLock := `{
+  "version": 2,
+  "packs": {
+    "widgets": {
+      "kind": "remote",
+      "url": [
+        {"url": "https://github.com/acme/widgets/tree/main/skills", "kind": "pack"}
+      ],
+      "skills": {
+        "alpha": {"url": "https://github.com/acme/widgets/tree/main/skills/alpha", "hash": "aaa"},
+        "beta": {"url": "https://github.com/acme/widgets/tree/main/skills/beta", "hash": "bbb"}
+      }
+    }
+  }
+}
+`
+	if err := os.WriteFile(filepath.Join(library, ".skill-lock.json"), []byte(libraryLock), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "skills.json"), []byte("[\"widgets:alpha\"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	globalLock := filepath.Join(home, lib.DeclaredLockName)
+	code, output := runCLI(t, library, "sync", "--global")
+	if code != 0 || !bytes.Contains([]byte(output), []byte("lock: "+globalLock)) {
+		t.Fatal(code, output)
+	}
+	lock, _ := readDeclaredLock(t, globalLock)
+	widgets := declaredPack(t, lock, "widgets")
+	skills, _ := widgets["skills"].(map[string]any)
+	if len(skills) != 1 {
+		t.Fatal(skills)
+	}
+	assertDeclaredSkill(t, widgets, "alpha", "https://github.com/acme/widgets/tree/main/skills/alpha")
+	if symlink.Target(filepath.Join(home, "skills", "alpha")) == "" {
+		t.Fatal("global link missing")
+	}
+	globalRaw, err := os.ReadFile(globalLock)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	repo := filepath.Join(root, "repo")
+	if err := os.MkdirAll(filepath.Join(repo, ".agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "init", "-q")
+	if err := os.WriteFile(filepath.Join(repo, ".agents", "skills.json"), []byte("[\"widgets\"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	declared := filepath.Join(repo, ".agents", lib.DeclaredLockName)
+	code, output = runCLI(t, library, "sync", "--root", repo)
+	if code != 0 || !bytes.Contains([]byte(output), []byte("lock: "+declared)) || !bytes.Contains([]byte(output), []byte("global 已覆盖")) {
+		t.Fatal(code, output)
+	}
+	lock, _ = readDeclaredLock(t, declared)
+	widgets = declaredPack(t, lock, "widgets")
+	skills, _ = widgets["skills"].(map[string]any)
+	if len(skills) != 2 {
+		t.Fatal(skills)
+	}
+	assertDeclaredSkill(t, widgets, "alpha", "https://github.com/acme/widgets/tree/main/skills/alpha")
+	assertDeclaredSkill(t, widgets, "beta", "https://github.com/acme/widgets/tree/main/skills/beta")
+	if symlink.Target(filepath.Join(repo, ".agents", "skills", "alpha")) != "" {
+		t.Fatal("covered link created")
+	}
+	if symlink.Target(filepath.Join(repo, ".agents", "skills", "beta")) == "" {
+		t.Fatal("beta missing")
+	}
+	exclude, err := os.ReadFile(filepath.Join(repo, ".git", "info", "exclude"))
+	if err != nil || bytes.Contains(exclude, []byte("skill-lock.json")) {
+		t.Fatal(err, string(exclude))
+	}
+	again, err := os.ReadFile(globalLock)
+	if err != nil || !bytes.Equal(globalRaw, again) {
+		t.Fatal("global lock changed", err)
+	}
+}
+
+func TestSyncSkipsDeclaredLockWithoutDeclaration(t *testing.T) {
+	root, _, library := withHome(t)
+	repo := filepath.Join(root, "repo")
+	if err := os.MkdirAll(filepath.Join(repo, ".agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	declared := filepath.Join(repo, ".agents", lib.DeclaredLockName)
+	if err := os.WriteFile(declared, []byte("keep\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, output := runCLI(t, library, "sync", "--root", repo)
+	if code != 2 || !bytes.Contains([]byte(output), []byte("未找到 .agents/skills.json")) {
+		t.Fatal(code, output)
+	}
+	raw, err := os.ReadFile(declared)
+	if err != nil || string(raw) != "keep\n" {
+		t.Fatal(err, string(raw))
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".agents", "skills.json"), []byte("[1]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, output = runCLI(t, library, "sync", "--root", repo)
+	if code != 2 || !bytes.Contains([]byte(output), []byte("配置无法读取")) {
+		t.Fatal(code, output)
+	}
+	raw, err = os.ReadFile(declared)
+	if err != nil || string(raw) != "keep\n" {
+		t.Fatal(err, string(raw))
+	}
+}
+
+func widgetsUpstream(t *testing.T, root string) string {
+	t.Helper()
+	upstream := filepath.Join(root, "upstream")
+	writeSkill(t, filepath.Join(upstream, "skills", "alpha"))
+	writeSkill(t, filepath.Join(upstream, "skills", "beta"))
+	initGitRepo(t, upstream)
+	prefix := "https://github.com/acme/widgets"
+	pointGitHubAt(t, upstream, prefix)
+	return prefix + "/tree/main/skills"
+}
+
+func writeWidgetsDeclaration(t *testing.T, dir, packURL string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	text := "{\n  \"version\": 2,\n  \"packs\": {\n    \"widgets\": {\n      \"kind\": \"remote\",\n      \"url\": [\n        {\"url\": \"" + packURL + "\", \"kind\": \"pack\"}\n      ],\n      \"skills\": {\n        \"alpha\": {\"url\": \"" + packURL + "/alpha\"},\n        \"beta\": {\"url\": \"" + packURL + "/beta\"}\n      }\n    }\n  }\n}\n"
+	if err := os.WriteFile(filepath.Join(dir, lib.DeclaredLockName), []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSyncInstallsMissingFromDeclaredLock(t *testing.T) {
+	root, _, library := withHome(t)
+	packURL := widgetsUpstream(t, root)
+	repo := filepath.Join(root, "repo")
+	agents := filepath.Join(repo, ".agents")
+	if err := os.MkdirAll(agents, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agents, "skills.json"), []byte("[\"widgets\"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeWidgetsDeclaration(t, agents, packURL)
+	code, output := runCLI(t, library, "sync", "--root", repo)
+	if code != 0 || !bytes.Contains([]byte(output), []byte("已安装")) {
+		t.Fatal(code, output)
+	}
+	if _, err := os.Stat(filepath.Join(library, "widgets", "alpha", "SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(library, "widgets", "beta", "SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+	if symlink.Target(filepath.Join(repo, ".agents", "skills", "alpha")) == "" || symlink.Target(filepath.Join(repo, ".agents", "skills", "beta")) == "" {
+		t.Fatal("links missing")
+	}
+	declared := filepath.Join(agents, lib.DeclaredLockName)
+	lock, raw := readDeclaredLock(t, declared)
+	widgets := declaredPack(t, lock, "widgets")
+	urls, _ := widgets["url"].([]any)
+	if widgets["kind"] != "remote" || len(urls) != 1 || urls[0].(map[string]any)["url"] != packURL {
+		t.Fatal(widgets)
+	}
+	assertDeclaredSkill(t, widgets, "alpha", packURL+"/alpha")
+	if bytes.Contains(raw, []byte("hash")) {
+		t.Fatal(string(raw))
+	}
+
+	code, output = runCLI(t, library, "sync", "--root", repo)
+	if code != 0 || bytes.Contains([]byte(output), []byte("已安装")) {
+		t.Fatal(code, output)
+	}
+
+	if err := os.RemoveAll(filepath.Join(library, "widgets", "beta")); err != nil {
+		t.Fatal(err)
+	}
+	code, output = runCLI(t, library, "sync", "--root", repo)
+	if code != 0 || !bytes.Contains([]byte(output), []byte("已安装")) {
+		t.Fatal(code, output)
+	}
+	if _, err := os.Stat(filepath.Join(library, "widgets", "beta", "SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+	if symlink.Target(filepath.Join(repo, ".agents", "skills", "beta")) == "" {
+		t.Fatal("beta link missing")
+	}
+}
+
+func TestSyncInstallFailureKeepsDeclaredLock(t *testing.T) {
+	root, _, library := withHome(t)
+	writeSkill(t, filepath.Join(library, "ready", "one"))
+	bogus := filepath.Join(root, "bogus")
+	if err := os.MkdirAll(bogus, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	prefix := "https://github.com/acme/missing"
+	pointGitHubAt(t, bogus, prefix)
+	repo := filepath.Join(root, "repo")
+	agents := filepath.Join(repo, ".agents")
+	if err := os.MkdirAll(agents, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agents, "skills.json"), []byte("[\"ready\", \"widgets\"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	declared := filepath.Join(agents, lib.DeclaredLockName)
+	body := "{\n  \"version\": 2,\n  \"packs\": {\n    \"widgets\": {\n      \"kind\": \"remote\",\n      \"url\": [\n        {\"url\": \"" + prefix + "/tree/main/skills\", \"kind\": \"pack\"}\n      ],\n      \"skills\": {\n        \"alpha\": {\"url\": \"" + prefix + "/tree/main/skills/alpha\"}\n      }\n    }\n  }\n}\n"
+	if err := os.WriteFile(declared, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(declared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, output, errOut := runCLIStreams(t, library, "sync", "--root", repo)
+	if code == 0 || errOut == "" {
+		t.Fatal(code, output, errOut)
+	}
+	after, err := os.ReadFile(declared)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal(err, string(after))
+	}
+	if symlink.Target(filepath.Join(repo, ".agents", "skills", "one")) == "" {
+		t.Fatal("ready skill not linked")
+	}
+	if _, err := os.Stat(filepath.Join(library, "widgets")); !os.IsNotExist(err) {
+		t.Fatal("failed install left a pack", err)
+	}
+}
+
+func TestSyncGlobalInstallsMissingFromDeclaredLock(t *testing.T) {
+	root, home, library := withHome(t)
+	packURL := widgetsUpstream(t, root)
+	if err := os.WriteFile(filepath.Join(home, "skills.json"), []byte("[\"widgets\"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeWidgetsDeclaration(t, home, packURL)
+	code, output := runCLI(t, library, "sync", "--global")
+	if code != 0 || !bytes.Contains([]byte(output), []byte("已安装")) {
+		t.Fatal(code, output)
+	}
+	if symlink.Target(filepath.Join(home, "skills", "alpha")) == "" || symlink.Target(filepath.Join(home, "skills", "beta")) == "" {
+		t.Fatal("global links missing")
+	}
+	if _, err := os.Stat(filepath.Join(library, "widgets", "alpha", "SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+}
