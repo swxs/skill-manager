@@ -1,5 +1,9 @@
 # 变更记录
 
+## [0.6.1]
+
+- `sync` 与 `status` 可用 `--target` 指定宿主软件，用 `--target-url` 指定自定义目录。不带这两个旗标时仍只整理 `.agents/skills`。`workbuddy`、`codebuddy`、`claude` 链到各自技能目录，已读取 `.agents/skills` 的宿主软件不另链特殊路径
+
 ## [0.6.0]
 
 - 工作区 `sync` 重写 `.agents/skill-lock.json`，`sync --global` 重写全局工作区里与技能声明同级的 `skill-lock.json`。remote 的 `url` 从技能库锁定原样复制，技能条目只留 `url`、不写树哈希。locale 只记 `kind`，`skills` 为空。可以提交，不写入 exclude

@@ -1,6 +1,6 @@
 ---
 name: skill-manager
-version: v0.6.0
+version: v0.6.1
 description: >-
   Manages the skill library at ~/.agents/skill-library and links skills
   from a workspace or global-workspace skills.json. Use when the user runs
@@ -19,6 +19,7 @@ disable-model-invocation: true
 - **工作区**：项目里的 `.agents/`
 - **全局工作区**：`~/.agents/`
 - **技能声明**：工作区或全局工作区里的 `skills.json`
+- **宿主软件**：会读取技能目录的软件
 
 ## 调用
 
@@ -38,6 +39,7 @@ macOS / Linux：
 
 `--root` 传包含该工作区的目录，也就是 `.agents/` 的上一级。当前窗口里每个这样的目录各传一次。不写则用当前目录。
 `--global` 与 `--root` 同时出现时以全局工作区为准。
+`sync` 与 `status` 可用可重复的 `--target <短名>` 指定宿主软件，用 `--target-url <目录>` 指定自定义目录。不带这两个旗标时，只处理 `.agents/skills`。
 
 ## 按意图选命令
 
@@ -58,6 +60,8 @@ macOS / Linux：
 安装或启用技能时按这个顺序代跑：`install`，再 `add`，再 `sync`。全局工作区用 `add --global` 和 `sync --global`。不要把目录复制进 `.agents/skills`。
 
 `add` 和 `remove` 只改技能声明。声明改完后再 `sync`，链接才会变。没有从技能库删除整个包的命令。
+
+要把技能链到宿主软件路径时，在 `sync` 上加 `--target` 或 `--target-url`。已读取 `.agents/skills` 的宿主软件只保证默认链出。`workbuddy`、`codebuddy`、`claude` 链到各自的技能目录。
 
 `sync` 在技能声明读成功后，重写旁边的 `skill-lock.json`。工作区是 `.agents/skill-lock.json`，全局工作区是 `~/.agents/skill-lock.json`。可以提交，不写入 exclude。声明不存在或读失败时不改这个文件。`locale` 只记 `kind`。`remote` 的 `url` 从技能库锁定原样复制，`skills` 只留声明选中的技能文件夹，不写树哈希。
 

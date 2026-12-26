@@ -618,15 +618,22 @@ func reportGlobal(library string, write bool) int {
 	return link.Apply(home, desired, problems, write, nil, target, false, library)
 }
 
-func cmdStatus(library string, roots []string) int {
+func cmdStatus(library string, roots []string, flags targetRequest) int {
 	path, err := lib.GlobalConfigPath()
 	if err != nil {
 		fmt.Println(err.Error())
 		return 2
 	}
+	if flags.any() {
+		warnUnknownTargets(flags.names)
+	}
 	code := printDeclaration("全局技能声明", path)
 	fmt.Println()
-	if next := reportGlobal(library, false); next > code {
+	if flags.any() {
+		if next := reportGlobalTargets(library, flags); next > code {
+			code = next
+		}
+	} else if next := reportGlobal(library, false); next > code {
 		code = next
 	}
 	for _, root := range roots {
@@ -653,6 +660,18 @@ func cmdStatus(library string, roots []string) int {
 		if !ok {
 			continue
 		}
+		if flags.any() {
+			folders, err := resolveTargetFolders(flags, resolved, false, false)
+			if err != nil {
+				fmt.Println(err.Error())
+				code = 2
+				continue
+			}
+			if next := applyTargetFolders(library, entries, folders, resolved, false, false); next > code {
+				code = next
+			}
+			continue
+		}
 		desired, problems, covered, err := workspacePlan(library, entries)
 		if err != nil {
 			fmt.Printf("global 配置无法读取: %s\n", err.Error())
@@ -664,6 +683,30 @@ func cmdStatus(library string, roots []string) int {
 		}
 	}
 	return code
+}
+
+func reportGlobalTargets(library string, flags targetRequest) int {
+	path, err := lib.GlobalConfigPath()
+	if err != nil {
+		fmt.Println(err.Error())
+		return 2
+	}
+	home, _ := lib.AgentHome()
+	fmt.Printf("全局工作区: %s\n", home)
+	if !lib.IsFile(path) {
+		return 0
+	}
+	entries, err := loadConfigFile(path)
+	if err != nil {
+		fmt.Printf("配置无法读取: %s\n", err.Error())
+		return 2
+	}
+	folders, err := resolveTargetFolders(flags, "", true, false)
+	if err != nil {
+		fmt.Println(err.Error())
+		return 2
+	}
+	return applyTargetFolders(library, entries, folders, home, false, false)
 }
 
 func isUserHome(root string) bool {
@@ -792,9 +835,12 @@ func writeDeclaredLock(dir, library string, entries []string) int {
 	return 0
 }
 
-func cmdSync(library string, roots []string) int {
+func cmdSync(library string, roots []string, flags targetRequest) int {
 	code := 0
 	syncedGlobal := false
+	if flags.any() {
+		warnUnknownTargets(flags.names)
+	}
 	for index, root := range roots {
 		if isUserHome(root) {
 			if syncedGlobal {
@@ -804,7 +850,7 @@ func cmdSync(library string, roots []string) int {
 			if index > 0 {
 				fmt.Println()
 			}
-			if next := cmdSyncGlobal(library); next > code {
+			if next := cmdSyncGlobal(library, flags); next > code {
 				code = next
 			}
 			continue
@@ -850,11 +896,24 @@ func cmdSync(library string, roots []string) int {
 		if next := link.Apply(root, desired, problems, true, covered, "", true, library); next > code {
 			code = next
 		}
+		if flags.any() {
+			folders, err := resolveTargetFolders(flags, root, false, true)
+			if err != nil {
+				fmt.Println(err.Error())
+				if code < 2 {
+					code = 2
+				}
+				continue
+			}
+			if next := applyTargetFolders(library, entries, folders, root, true, true); next > code {
+				code = next
+			}
+		}
 	}
 	return code
 }
 
-func cmdSyncGlobal(library string) int {
+func cmdSyncGlobal(library string, flags targetRequest) int {
 	path, err := lib.GlobalConfigPath()
 	if err != nil {
 		fmt.Println(err.Error())
@@ -888,6 +947,19 @@ func cmdSyncGlobal(library string) int {
 	desired, problems := link.Resolve(library, entries)
 	if next := link.Apply(home, desired, problems, true, nil, target, false, library); next > code {
 		code = next
+	}
+	if flags.any() {
+		folders, err := resolveTargetFolders(flags, "", true, true)
+		if err != nil {
+			fmt.Println(err.Error())
+			if code < 2 {
+				code = 2
+			}
+			return code
+		}
+		if next := applyTargetFolders(library, entries, folders, home, true, false); next > code {
+			code = next
+		}
 	}
 	return code
 }
@@ -1417,7 +1489,7 @@ func cmdInit(library string) int {
 			return 1
 		}
 	}
-	return cmdSyncGlobal(library)
+	return cmdSyncGlobal(library, targetRequest{})
 }
 
 func decodeLockPacks(path string) (map[string]any, error) {
@@ -1459,7 +1531,7 @@ func Main(argv []string) int {
 	}
 	library = lib.ExpandUser(library)
 	if len(rest) == 0 {
-		return cmdStatus(library, []string{getwd()})
+		return cmdStatus(library, []string{getwd()}, targetRequest{})
 	}
 	cmd := rest[0]
 	args := rest[1:]
@@ -1502,7 +1574,7 @@ func Main(argv []string) int {
 	case "search":
 		return cmdSearch(library, args)
 	case "sync":
-		roots, global, errCode := parseRoots(args, true)
+		roots, global, flags, errCode := parseSyncStatus(args, true)
 		if errCode != 0 {
 			return errCode
 		}
@@ -1510,12 +1582,15 @@ func Main(argv []string) int {
 			if len(roots) > 0 {
 				fmt.Println("sync --global 不使用 --root")
 			}
-			return cmdSyncGlobal(library)
+			if flags.any() {
+				warnUnknownTargets(flags.names)
+			}
+			return cmdSyncGlobal(library, flags)
 		}
 		if len(roots) == 0 {
 			roots = []string{getwd()}
 		}
-		return cmdSync(library, roots)
+		return cmdSync(library, roots, flags)
 	case "add":
 		names, root, global, errCode := parseSelection(args)
 		if errCode != 0 {
@@ -1526,14 +1601,14 @@ func Main(argv []string) int {
 		}
 		return cmdAdd(library, names, root, global)
 	case "status":
-		roots, _, errCode := parseRoots(args, false)
+		roots, _, flags, errCode := parseSyncStatus(args, false)
 		if errCode != 0 {
 			return errCode
 		}
 		if len(roots) == 0 {
 			roots = []string{getwd()}
 		}
-		return cmdStatus(library, roots)
+		return cmdStatus(library, roots, flags)
 	case "upgrade":
 		if len(args) != 1 {
 			fmt.Fprintln(os.Stderr, "upgrade 需要一个包名或包名:技能名")
@@ -1546,32 +1621,6 @@ func Main(argv []string) int {
 		fmt.Fprintf(os.Stderr, "未知命令: %s\n", cmd)
 		return 2
 	}
-}
-
-func parseRoots(args []string, allowGlobal bool) ([]string, bool, int) {
-	var roots []string
-	global := false
-	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "--root":
-			if i+1 >= len(args) {
-				fmt.Fprintln(os.Stderr, "缺少 --root 的值")
-				return nil, false, 2
-			}
-			roots = append(roots, args[i+1])
-			i++
-		case "--global":
-			if !allowGlobal {
-				fmt.Fprintln(os.Stderr, "该命令不接受 --global")
-				return nil, false, 2
-			}
-			global = true
-		default:
-			fmt.Fprintf(os.Stderr, "无法识别的参数: %s\n", args[i])
-			return nil, false, 2
-		}
-	}
-	return roots, global, 0
 }
 
 func parseInstall(args []string) (bool, string, string, int) {
@@ -1751,12 +1800,22 @@ var commandHelp = map[string]string{
 	"status": `查看全局工作区, 工作区技能状态
 
 按这个顺序查看：全局技能声明，全局工作区，工作区技能声明，工作区。根目录是用户主目录时，后两节不重复打印。
+带 --target 或 --target-url 时，检查这次点名的宿主软件路径。
 
 用法:
-  skill-manager status [--root <工作区>]...
+  skill-manager status [--root <工作区>]... [--target <短名>]... [--target-url <目录>]...
 
 --root <工作区>
-  查看该工作区的技能状态。可重复。不写则用当前目录。不接受 --global。`,
+  查看该工作区的技能状态。可重复。不写则用当前目录。不接受 --global。
+
+--target <短名>
+  查看该宿主软件对应层级的技能路径。可重复，每次一个。
+  短名: workbuddy, codebuddy, cursor, copilot, grok, grok-build, grok-bot, dsh, claude, codex, gemini
+  例如: status --root . --target workbuddy --target claude
+
+--target-url <目录>
+  查看该目录是否与技能声明对齐。可重复。可与 --target 同时出现。
+  例如: status --target-url ./vendor/skills`,
 	"add": `添加技能声明
 
 向指定工作区的技能声明中添加技能。技能须已在技能库中。可写多个；有一条不合法则全部不写。不创建链接。
@@ -1784,13 +1843,24 @@ var commandHelp = map[string]string{
 	"sync": `按技能声明同步技能
 
 按指定工作区的技能声明，把技能库中的技能链到该工作区。技能声明不存在则失败，不建链接。根目录是用户主目录时，按全局工作区同步。
+不带 --target 也不带 --target-url 时，只整理工作区 .agents/skills 或全局 ~/.agents/skills。
 
 用法:
-  skill-manager sync [--root <工作区>]... [--global]
+  skill-manager sync [--root <工作区>]... [--global] [--target <短名>]... [--target-url <目录>]...
 
 --root <工作区>
   按该工作区的技能声明同步技能。可重复。不写则用当前目录。
 
 --global
-  按全局工作区的技能声明同步技能。与 --root 同时出现时以全局工作区为准。`,
+  按全局工作区的技能声明同步技能。与 --root 同时出现时以全局工作区为准。
+
+--target <短名>
+  把技能声明链到该宿主软件对应层级的路径。可重复，每次一个。
+  短名: workbuddy, codebuddy, cursor, copilot, grok, grok-build, grok-bot, dsh, claude, codex, gemini
+  例如: sync --root . --target workbuddy --target claude
+  例如: sync --global --target workbuddy
+
+--target-url <目录>
+  把技能声明链到该目录。可重复。可与 --target 同时出现。
+  例如: sync --target-url ./vendor/skills`,
 }

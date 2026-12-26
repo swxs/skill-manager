@@ -42,10 +42,10 @@
 | `install` | 安装技能到技能库 |
 | `upgrade` | 更新技能库中的技能 |
 | `lock` | 锁定技能库信息 |
-| `status` | 查看全局工作区、工作区技能状态 |
+| `status` | 查看全局工作区、工作区技能状态。可用 `--target` / `--target-url` 查看宿主软件路径 |
 | `add` | 添加技能声明 |
 | `remove` | 移除技能声明 |
-| `sync` | 按技能声明同步技能 |
+| `sync` | 按技能声明同步技能。可用 `--target` / `--target-url` 指定宿主软件路径 |
 
 安装或启用技能时按 `install` → `add` → `sync` 代跑。全局工作区用 `add --global` 和 `sync --global`。`add` 和 `remove` 只改技能声明，再 `sync` 链接才会变。没有从技能库删除整个包的命令。
 
