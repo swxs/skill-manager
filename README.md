@@ -9,6 +9,7 @@
 - 把本机目录或 Git URL 安装进技能库，并默认重写 `.skill-lock.json`
 - 按 `.agents/skills.json` 把选中的技能链接进当前仓库
 - 按 `~/.agents/skills.json` 把选中的技能链接进 `~/.agents/skills`
+- `sync` / `status` 可用 `--target` 或 `--target-url` 指定宿主软件路径
 - 查看库、列出包内技能、从 `skills.json` 删掉条目
 
 ## 不做什么
@@ -68,6 +69,8 @@ macOS / Linux：
 
 `skill-manager <命令> --help` 打印该命令的用法和旗标。总览不写旗标。
 
+`sync` 与 `status` 接受可重复的 `--target <短名>` 和 `--target-url <目录>`。不带这两个旗标时，只整理或查看 `.agents/skills`。`--target` 的短名是 `workbuddy`、`codebuddy`、`cursor`、`copilot`、`grok`、`grok-build`、`grok-bot`、`dsh`、`claude`、`codex`、`gemini`。已读取对应层级 `.agents/skills` 的宿主软件不再另链特殊路径。`workbuddy`、`codebuddy`、`claude` 会链到各自的技能目录。未知短名跳过并提示。
+
 不写 `--root` 时，`add`、`remove`、`sync` 和 `status` 使用当前目录。链接和查看要对当前每个工作区根目录各传一次 `--root`。当前目录是用户主目录时，`status` 只查看全局工作区，`sync` 按全局工作区处理。
 
 `install <本机目录>` 用目录名当包名。库里已有该包且不带 `#ref` 时不覆盖文件，并写出「跳过复制」。带了 `#ref` 则检出；失败则不写锁定。本机目录不接受 `--package`，也不记安装地址。
@@ -116,7 +119,7 @@ macOS / Linux：
 - 同名技能报冲突并跳过，不覆盖，不加前缀。
 - 目标路径已经是真实目录时跳过。`sync --global` 不会删除或覆盖真实目录。
 - global 配置里的技能名会盖住仓库同名链接：仓库 `sync` 不新建这些名字，并删掉仓库里已有的同名链接。`status` 用同一套规则判断是否对齐。
-- 仓库 `sync` 会维护该仓库 `.git/info/exclude` 里由本工具管理的一段，把新链入的 `.agents/skills/<名字>` 排除出版本库。`sync --global` 不改 exclude。
+- 仓库 `sync` 会维护该仓库 `.git/info/exclude` 里由本工具管理的一段，把新链入的 `.agents/skills/<名字>` 排除出版本库。带 `--target` 或 `--target-url` 时，这次链入的宿主软件路径同样排除。下次不带这两个旗标时，那些宿主软件路径的 exclude 行留下。`sync --global` 不改 exclude。
 - 工作区 `sync` 重写 `.agents/skill-lock.json`，`sync --global` 重写全局工作区的 `skill-lock.json`。可以提交，不写入 exclude。
 - 配置里去掉的链接，下次 `sync` 时删除。
 - 新链入的技能从下一次 Agent 对话开始可用。

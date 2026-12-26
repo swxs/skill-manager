@@ -23,6 +23,48 @@ func gitExcludeFile(root string) string {
 	return path
 }
 
+func slashRel(root, path string) string {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return filepath.ToSlash(path)
+	}
+	return filepath.ToSlash(rel)
+}
+
+func folderShow(root, folder, name string) string {
+	return slashRel(root, filepath.Join(folder, name))
+}
+
+func managedExcludeLines(root string) []string {
+	exclude := gitExcludeFile(root)
+	if exclude == "" || !lib.IsFile(exclude) {
+		return nil
+	}
+	existing, err := lib.ReadText(exclude)
+	if err != nil {
+		return nil
+	}
+	begin := strings.Index(existing, lib.ExcludeBegin)
+	end := strings.Index(existing, lib.ExcludeEnd)
+	if begin == -1 || end == -1 || end <= begin {
+		return nil
+	}
+	block := existing[begin+len(lib.ExcludeBegin) : end]
+	var lines []string
+	for _, line := range strings.Split(block, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+func belongsToFolder(root, folder, line string) bool {
+	folderRel := slashRel(root, folder)
+	return line == folderRel || strings.HasPrefix(line, folderRel+"/")
+}
+
 func updateExclude(root string, relPaths []string) error {
 	exclude := gitExcludeFile(root)
 	if exclude == "" {
@@ -178,6 +220,9 @@ func Apply(root string, desired map[string]string, problems []string, write bool
 	show := func(target, name string) string {
 		return LinkLabel(library, target, name)
 	}
+	place := func(name string) string {
+		return folderShow(root, folder, name)
+	}
 	var created, updated, removed, unchanged, owned, skipped []string
 	seenCovered := map[string]bool{}
 	linked := map[string]string{}
@@ -198,7 +243,7 @@ func Apply(root string, desired map[string]string, problems []string, write bool
 			if _, ok := covered[name]; ok {
 				seenCovered[name] = true
 				if current == "" {
-					problems = append(problems, fmt.Sprintf("! 冲突 %s: global 已覆盖，但 .agents/skills/%s 是真实目录，未改动", name, name))
+					problems = append(problems, fmt.Sprintf("! 冲突 %s: global 已覆盖，但 %s 是真实目录，未改动", name, place(name)))
 				} else {
 					if write {
 						_ = symlink.Remove(entryPath)
@@ -210,7 +255,7 @@ func Apply(root string, desired map[string]string, problems []string, write bool
 			wanted, hasWanted := desired[name]
 			if current == "" {
 				if hasWanted {
-					problems = append(problems, fmt.Sprintf("! 冲突 %s: .agents/skills/%s 已是真实目录，未改动", name, name))
+					problems = append(problems, fmt.Sprintf("! 冲突 %s: %s 已是真实目录，未改动", name, place(name)))
 				} else if lib.Exists(entryPath) {
 					owned = append(owned, name)
 				}
@@ -265,7 +310,7 @@ func Apply(root string, desired map[string]string, problems []string, write bool
 		}
 		dest := filepath.Join(folder, name)
 		if lib.Exists(dest) && symlink.Target(dest) == "" {
-			problems = append(problems, fmt.Sprintf("! 冲突 %s: .agents/skills/%s 已是真实目录，未改动", name, name))
+			problems = append(problems, fmt.Sprintf("! 冲突 %s: %s 已是真实目录，未改动", name, place(name)))
 			continue
 		}
 		if write {
@@ -293,9 +338,15 @@ func Apply(root string, desired map[string]string, problems []string, write bool
 	}
 
 	if write && manageExclude {
-		rel := make([]string, 0, len(linked))
+		var rel []string
+		for _, line := range managedExcludeLines(root) {
+			if belongsToFolder(root, folder, line) {
+				continue
+			}
+			rel = append(rel, line)
+		}
 		for name := range linked {
-			rel = append(rel, ".agents/skills/"+name)
+			rel = append(rel, slashRel(root, filepath.Join(folder, name)))
 		}
 		lib.SortFold(rel)
 		_ = updateExclude(root, rel)
