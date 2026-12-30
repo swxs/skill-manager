@@ -137,6 +137,20 @@ func ClassifySource(src string) (string, error) {
 }
 
 func DirectMembers(pack string) ([]string, map[string]string, error) {
+	return listMembers(pack, false)
+}
+
+// RealMembers 只收真实技能文件夹，跳过符号链接和目录联接。
+func RealMembers(pack string) ([]string, map[string]string, []string, error) {
+	names, members, err := listMembers(pack, true)
+	if err != nil {
+		return nil, members, nil, err
+	}
+	skipped, err := linkedSkillNames(pack)
+	return names, members, skipped, err
+}
+
+func listMembers(pack string, realOnly bool) ([]string, map[string]string, error) {
 	members := map[string]string{}
 	info, err := os.Stat(pack)
 	if err != nil || !info.IsDir() {
@@ -148,10 +162,16 @@ func DirectMembers(pack string) ([]string, map[string]string, error) {
 	}
 	var names []string
 	for _, entry := range entries {
-		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+		if strings.HasPrefix(entry.Name(), ".") {
 			continue
 		}
 		child := filepath.Join(pack, entry.Name())
+		if realOnly && isLink(child) {
+			continue
+		}
+		if !IsDir(child) {
+			continue
+		}
 		if IsFile(filepath.Join(child, "SKILL.md")) {
 			members[entry.Name()] = child
 			names = append(names, entry.Name())
@@ -159,6 +179,95 @@ func DirectMembers(pack string) ([]string, map[string]string, error) {
 	}
 	SortFold(names)
 	return names, members, nil
+}
+
+func linkedSkillNames(pack string) ([]string, error) {
+	entries, err := os.ReadDir(pack)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var names []string
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+		child := filepath.Join(pack, entry.Name())
+		if isLink(child) && IsFile(filepath.Join(child, "SKILL.md")) {
+			names = append(names, entry.Name())
+		}
+	}
+	SortFold(names)
+	return names, nil
+}
+
+func isLink(path string) bool {
+	_, err := os.Readlink(path)
+	return err == nil
+}
+
+// ScanLocal 识别本机源。根上有 SKILL.md 为单个技能；否则收直接子目录里的真实技能文件夹。
+func ScanLocal(src string) (kind string, members map[string]string, skipped []string, err error) {
+	if isLink(src) {
+		src = Resolve(src)
+	}
+	if !IsDir(src) {
+		return "", nil, nil, fmt.Errorf("目录不存在: %s", src)
+	}
+	if IsFile(filepath.Join(src, "SKILL.md")) {
+		return "pick", map[string]string{filepath.Base(src): src}, nil, nil
+	}
+	names, members, skipped, err := RealMembers(src)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	if len(names) == 0 {
+		return "", nil, skipped, fmt.Errorf("没有 SKILL.md: %s", src)
+	}
+	return "pack", members, skipped, nil
+}
+
+// LocalPackageName 从本机目录推导包名。
+func LocalPackageName(src string) (string, error) {
+	src = Resolve(ExpandUser(src))
+	base := filepath.Base(src)
+	parent := filepath.Base(filepath.Dir(src))
+	grand := filepath.Base(filepath.Dir(filepath.Dir(src)))
+	name := base
+	if IsFile(filepath.Join(src, "SKILL.md")) {
+		name = base
+	} else if base == "skills" && parent == ".agents" {
+		name = grand
+	} else if base == "skills" {
+		name = parent
+	} else if base == ".agents" {
+		name = parent
+	}
+	if !ValidName(name) {
+		return "", fmt.Errorf("非法包名: %s", name)
+	}
+	return name, nil
+}
+
+// MoveTree 把目录移到目标。同一磁盘改名；跨盘则先复制，成功后再删源。
+func MoveTree(src, dest string) error {
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		return err
+	}
+	if err := os.Rename(src, dest); err == nil {
+		return nil
+	}
+	if err := CopyInstall(src, dest); err != nil {
+		_ = RemoveTree(dest)
+		return err
+	}
+	if err := RemoveTree(src); err != nil {
+		_ = RemoveTree(dest)
+		return err
+	}
+	return nil
 }
 
 type Pack struct {
