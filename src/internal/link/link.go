@@ -129,38 +129,63 @@ func Resolve(library string, entries []string) (map[string]string, []string) {
 			continue
 		}
 		pack := filepath.Join(library, packName)
-		if !lib.IsDir(pack) {
+		links := map[string]string{}
+		mixed := false
+		if lib.IsDir(pack) && symlink.Target(pack) == "" {
+			info, err := lib.Inspect(pack)
+			if err != nil {
+				problems = append(problems, "! "+err.Error())
+				continue
+			}
+			mixed = info.Kind == "mixed"
+			if info.Kind == "mixed" {
+				if skillName != "" {
+					problems = append(problems, "! 混合包不能单拆 "+entry)
+					continue
+				}
+				links[packName] = pack
+			} else if skillName != "" {
+				target := info.Members[skillName]
+				if target == "" {
+					problems = append(problems, fmt.Sprintf("! 包 %s 里没有技能 %s", packName, skillName))
+					continue
+				}
+				links[skillName] = target
+				single = true
+			} else {
+				for k, v := range info.Members {
+					links[k] = v
+				}
+				if len(links) == 0 {
+					problems = append(problems, fmt.Sprintf("! 包 %s 里没有可链接的技能", packName))
+					continue
+				}
+			}
+		} else if rec, ok := gitpack.LookupPack(library, packName); ok && rec.Kind == "locale" {
+			if skillName != "" {
+				target := rec.Skills[skillName]
+				if target == "" || !lib.IsDir(target) || !lib.IsFile(filepath.Join(target, "SKILL.md")) {
+					problems = append(problems, fmt.Sprintf("! 包 %s 里没有技能 %s", packName, skillName))
+					continue
+				}
+				links[skillName] = target
+				single = true
+			} else {
+				for name, target := range rec.Skills {
+					if target == "" || !lib.IsDir(target) || !lib.IsFile(filepath.Join(target, "SKILL.md")) {
+						problems = append(problems, fmt.Sprintf("! 源路径不在: %s", target))
+						continue
+					}
+					links[name] = target
+				}
+				if len(links) == 0 {
+					problems = append(problems, fmt.Sprintf("! 包 %s 里没有可链接的技能", packName))
+					continue
+				}
+			}
+		} else {
 			problems = append(problems, "! 库中没有包 "+packName)
 			continue
-		}
-		info, err := lib.Inspect(pack)
-		if err != nil {
-			problems = append(problems, "! "+err.Error())
-			continue
-		}
-		links := map[string]string{}
-		if info.Kind == "mixed" {
-			if skillName != "" {
-				problems = append(problems, "! 混合包不能单拆 "+entry)
-				continue
-			}
-			links[packName] = pack
-		} else if skillName != "" {
-			target := info.Members[skillName]
-			if target == "" {
-				problems = append(problems, fmt.Sprintf("! 包 %s 里没有技能 %s", packName, skillName))
-				continue
-			}
-			links[skillName] = target
-			single = true
-		} else {
-			for k, v := range info.Members {
-				links[k] = v
-			}
-			if len(links) == 0 {
-				problems = append(problems, fmt.Sprintf("! 包 %s 里没有可链接的技能", packName))
-				continue
-			}
 		}
 		names := make([]string, 0, len(links))
 		for name := range links {
@@ -171,7 +196,7 @@ func Resolve(library string, entries []string) (map[string]string, []string) {
 			target := links[linkName]
 			if current, ok := desired[linkName]; ok && !lib.SamePath(current, target) {
 				label := entry
-				if !single && skillName == "" && info.Kind != "mixed" {
+				if !single && skillName == "" && !mixed {
 					label = packName + ":" + linkName
 				}
 				problems = append(problems, fmt.Sprintf("! 同名跳过 %s（已占用 %s）", label, linkName))
@@ -197,6 +222,9 @@ func LinkLabel(library, target, name string) string {
 	}
 	rel = filepath.Clean(rel)
 	if rel == "." || strings.HasPrefix(rel, "..") {
+		if pack := localePackOf(library, target, name); pack != "" {
+			return pack + ":" + name
+		}
 		return name
 	}
 	parts := strings.Split(rel, string(filepath.Separator))
@@ -254,6 +282,11 @@ func Apply(root string, desired map[string]string, problems []string, write bool
 			}
 			wanted, hasWanted := desired[name]
 			if current == "" {
+				if hasWanted && lib.SamePath(entryPath, wanted) {
+					unchanged = append(unchanged, show(wanted, name))
+					linked[name] = wanted
+					continue
+				}
 				if hasWanted {
 					problems = append(problems, fmt.Sprintf("! 冲突 %s: %s 已是真实目录，未改动", name, place(name)))
 				} else if lib.Exists(entryPath) {
@@ -310,6 +343,11 @@ func Apply(root string, desired map[string]string, problems []string, write bool
 		}
 		dest := filepath.Join(folder, name)
 		if lib.Exists(dest) && symlink.Target(dest) == "" {
+			if lib.SamePath(dest, target) {
+				unchanged = append(unchanged, show(target, name))
+				linked[name] = target
+				continue
+			}
 			problems = append(problems, fmt.Sprintf("! 冲突 %s: %s 已是真实目录，未改动", name, place(name)))
 			continue
 		}
@@ -345,8 +383,15 @@ func Apply(root string, desired map[string]string, problems []string, write bool
 			}
 			rel = append(rel, line)
 		}
-		for name := range linked {
-			rel = append(rel, slashRel(root, filepath.Join(folder, name)))
+		for name, target := range linked {
+			dest := filepath.Join(folder, name)
+			if symlink.Target(dest) == "" && lib.Exists(dest) && lib.SamePath(dest, target) && localeAtPath(library, target) {
+				agents := filepath.Join(root, ".agents", lib.SkillsDirName, name)
+				if lib.SamePath(agents, dest) || (lib.Exists(agents) && symlink.Target(agents) == "" && lib.SamePath(agents, target)) {
+					continue
+				}
+			}
+			rel = append(rel, slashRel(root, dest))
 		}
 		lib.SortFold(rel)
 		_ = updateExclude(root, rel)
@@ -414,6 +459,42 @@ func Apply(root string, desired map[string]string, problems []string, write bool
 		return 1
 	}
 	return 0
+}
+
+func localePackOf(library, target, name string) string {
+	names, err := gitpack.PackKnown(library)
+	if err != nil {
+		return ""
+	}
+	for _, pack := range names {
+		rec, ok := gitpack.LookupPack(library, pack)
+		if !ok || rec.Kind != "locale" {
+			continue
+		}
+		if url := rec.Skills[name]; url != "" && lib.SamePath(url, target) {
+			return pack
+		}
+	}
+	return ""
+}
+
+func localeAtPath(library, target string) bool {
+	names, err := gitpack.PackKnown(library)
+	if err != nil {
+		return false
+	}
+	for _, name := range names {
+		rec, ok := gitpack.LookupPack(library, name)
+		if !ok || rec.Kind != "locale" {
+			continue
+		}
+		for _, url := range rec.Skills {
+			if lib.SamePath(url, target) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func Contains(items []string, sub string) bool {

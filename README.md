@@ -1,12 +1,12 @@
 # skill-manager
 
-把本机技能目录装进 `~/.agents/skill-library`，再按配置链到当前仓库的 `.agents/skills`，或链到用户级 `~/.agents/skills`。
+把本机技能记入技能库锁定，需要时再迁入 `~/.agents/skill-library`，再按配置链到当前仓库的 `.agents/skills`，或链到用户级 `~/.agents/skills`。
 
 这个仓库是公开的项目。技能正文在 `skills/skill-manager/`。装到 `~/.agents/skills/skill-manager` 之后，技能正文里的脚本路径才成立。下载对应平台的完整压缩包，解压到 `~/.agents/skills`，或把仓库克隆到普通项目目录后再安装。
 
 ## 做什么
 
-- 把本机目录或 Git URL 安装进技能库，并默认重写 `.skill-lock.json`
+- 把本机目录记入技能库锁定，或把 Git URL 安装进技能库，并默认重写 `.skill-lock.json`。本机目录加 `--migrate` 时移动进技能库
 - 按 `.agents/skills.json` 把选中的技能链接进当前仓库
 - 按 `~/.agents/skills.json` 把选中的技能链接进 `~/.agents/skills`
 - `sync` / `status` 可用 `--target` 或 `--target-url` 指定宿主软件路径
@@ -73,11 +73,11 @@ macOS / Linux：
 
 不写 `--root` 时，`add`、`remove`、`sync` 和 `status` 使用当前目录。链接和查看要对当前每个工作区根目录各传一次 `--root`。当前目录是用户主目录时，`status` 只查看全局工作区，`sync` 按全局工作区处理。
 
-`install <本机目录>` 用目录名当包名。库里已有该包且不带 `#ref` 时不覆盖文件，并写出「跳过复制」。带了 `#ref` 则检出；失败则不写锁定。本机目录不接受 `--package`，也不记安装地址。
+`install <本机目录>` 默认不迁入技能库，只把源路径和技能名单写入锁定。包名按路径推导：`<根>/.agents/skills` 用 `<根>` 的目录名。`--package` 指定包名，也可更新已有包。`--migrate` 把收入的真实技能文件夹移动进技能库并删除原地址；对 `.agents/skills` 只移动真实目录，联接留下。库锁定里已有该包且源地址已记录时写出「跳过复制」。
 
 `install <Git地址>` 把技能文件夹放进包，包里不留 `.git`。地址在 `/tree/<分支>/` 或 GitLab 的 `/-/tree/<分支>/` 之后还有路径时只复制那一个文件夹。只到分支时只取仓库 `skills/` 的直接子目录。本机有 git 时浅克隆并只检出这些目录，GitHub 以外的 https 仓库也这样装。没有 git 时只从 GitHub 取这些目录。省略 `--package` 时从地址推导包名。同名技能的安装地址相同则覆盖，不同则整次不改磁盘。`--unlock` 只跳过写锁定。Git 地址里的 `#ref` 不参与取文件。每次 `install` 把过程追加写到系统临时目录的 `skill-manager-install.log`。Windows 上该目录是 TEMP。
 
-`package-name <Git地址>` 只打印推导出的包名，不安装。
+`package-name <Git地址或本机目录>` 只打印推导出的包名，不安装。
 
 `add` 只接受库内 **包名** 或 **包名:技能名**，可以多个。缺包、混合包拆开或其他不合法条目会使整次不改技能声明，并提示先 `install`。`remove` 同样接受包名或 `包名:技能名`，可以多个；库里没有该包也能移除声明。有一条在技能声明里对不上就不改文件。`remove` 不连带删除 `包名:技能名`。已有条目不重复添加。
 
@@ -90,14 +90,14 @@ macOS / Linux：
 | 类型 | 磁盘结构 | 安装来源 |
 | --- | --- | --- |
 | 远端（remote） | `skill-library/<包名>/<技能名>/SKILL.md` | 从 Git 地址安装 |
-| 本机（locale） | 保持装进来的目录 | 从本机目录安装 |
+| 本机（locale） | 未迁入时正文在源路径；迁入后在 `skill-library/<包名>/` | 从本机目录安装 |
 | 混合包（mixed） | 包根和子目录都有 `SKILL.md` | 链出时整包一条链接。锁定仍按有没有安装地址记成 remote 或 locale |
 
 安装时跳过 `__pycache__`、`.venv`、`node_modules`、`.DS_Store` 和源里的 `.skill-lock.json`。以 `.` 开头的目录不计入技能，但其余文件仍会复制。Git 安装不把 `.git` 留在包里。
 
-`.skill-lock.json` 是磁盘索引，版本 2。每个包的 `kind` 是 `remote` 或 `locale`。`locale` 没有 `url`。`remote` 的 `url` 是安装地址列表，每一项是完整地址，自己的 `kind` 为 `pack` 或 `pick`。`pack` 指向一个目录：该目录没有 `SKILL.md`，直接子目录里有。升级这个包时，补上该目录里新出现的技能文件夹。`pick` 指向一个技能文件夹，升级只更新它。同一个包可以同时有这两种地址。`skills` 是技能文件夹名到安装地址和 Git 树哈希。树哈希与远端该路径的 tree SHA 相同。没有安装地址的技能文件夹不写入。`install`（除非 `--unlock`）、`upgrade` 与 `lock` 会更新索引。`lock` 按磁盘重写，并给有安装地址的技能文件夹写上树哈希，已有的 `url` 列表保留。`upgrade` 按 `url` 里的仓库和分支克隆，同一仓库同一分支只克隆一次。先取远端树哈希，相同则不下载文件；没有哈希或树哈希不同则下载并覆盖。远端没有的技能文件夹留在库里。`remove` 不更新索引。
+`.skill-lock.json` 是磁盘索引，版本 2。每个包的 `kind` 是 `remote` 或 `locale`。`locale` 和 `remote` 都写 `url` 列表，每一项是完整地址，自己的 `kind` 为 `pack` 或 `pick`。本机路径不会因为写了 `url` 就记成 `remote`。`pack` 指向一个目录：该目录没有 `SKILL.md`，直接子目录里有。升级这个包时，补上该目录里新出现的技能文件夹。`pick` 指向一个技能文件夹，升级只更新它。同一个包可以同时有这两种地址。`skills` 是技能文件夹名到安装地址。`remote` 另写 Git 树哈希，与远端该路径的 tree SHA 相同。`locale` 不写树哈希。没有安装地址的技能文件夹不写入。`install`（除非 `--unlock`）、`upgrade` 与 `lock` 会更新索引。`lock` 按磁盘重写；库外 `locale` 包按源路径补名单，源路径失效则保留旧名单并失败。Git 地址的技能文件夹写上树哈希，已有的 `url` 列表保留。`upgrade` 对 Git 地址按仓库和分支克隆，同一仓库同一分支只克隆一次。先取远端树哈希，相同则不下载文件；没有哈希或树哈希不同则下载并覆盖。远端没有的技能文件夹留在库里。`locale` 未迁入时 `upgrade` 只刷新锁定名单；已迁入后按技能库磁盘刷新。`remove` 不更新索引。
 
-工作区 `sync` 在读到技能声明后重写 `.agents/skill-lock.json`。`sync --global` 重写全局工作区的 `skill-lock.json`，与 `skills.json` 同级。声明不存在或读失败时不改这份文件。版本同样是 2。只写入技能库磁盘上存在的包。`locale` 只记 `kind`，`skills` 为空，不写 `url`。`remote` 的 `url` 从技能库锁定原样复制；`skills` 只保留声明里选中、且技能库锁定里有的技能文件夹，每项只留 `url`，不写树哈希。声明是包名则留下该包在技能库锁定里的全部技能；声明是 `包名:技能名` 则只留这些。技能库锁定里没有、但磁盘上有的包记为 `locale`。这份文件可以提交，不写入 `.git/info/exclude`。声明读成功且已有这份文件时，技能库里缺少声明中的包或技能文件夹，会先按该包的 `url` 安装，成功后再重写锁定并链出。安装失败则不重写这份文件。`locale` 和没有 `url` 的包不安装。`sync --global` 对全局工作区的 `skill-lock.json` 同样处理。
+工作区 `sync` 在读到技能声明后重写 `.agents/skill-lock.json`。`sync --global` 重写全局工作区的 `skill-lock.json`，与 `skills.json` 同级。声明不存在或读失败时不改这份文件。版本同样是 2。锁定里有的 `locale` 包即使库中无目录也写入，并带上本机 `url`。`remote` 的 `url` 从技能库锁定原样复制；`skills` 只保留声明里选中、且技能库锁定里有的技能文件夹，每项只留 `url`，不写树哈希。声明是包名则留下该包在技能库锁定里的全部技能；声明是 `包名:技能名` 则只留这些。技能库锁定里没有、但磁盘上有的包记为 `locale`。这份文件可以提交，不写入 `.git/info/exclude`。声明读成功且已有这份文件时，技能库里缺少声明中的包或技能文件夹，会先按该包的 `url` 安装，成功后再重写锁定并链出。安装失败则不重写这份文件。`locale` 和没有 `url` 的包不安装。`sync --global` 对全局工作区的 `skill-lock.json` 同样处理。
 
 省略 `--package` 时，点名一个技能文件夹，或地址就是 `skills` 目录时，仍用仓库名推导包名。地址指向 `skills` 下面的这种目录时，默认包名是推导名加 `-` 和该目录名。`--package` 把这次地址追加到指定包，不替换已有地址。
 
@@ -117,9 +117,9 @@ macOS / Linux：
 
 - 优先创建符号链接。没有权限时，在 Windows 上用目录联接（junction）兜底。
 - 同名技能报冲突并跳过，不覆盖，不加前缀。
-- 目标路径已经是真实目录时跳过。`sync --global` 不会删除或覆盖真实目录。
+- 目标路径已经是真实目录时跳过。未迁入的 `locale` 技能若目标就是源真实目录，视为已对齐。`sync --global` 不会删除或覆盖真实目录。
 - global 配置里的技能名会盖住仓库同名链接：仓库 `sync` 不新建这些名字，并删掉仓库里已有的同名链接。`status` 用同一套规则判断是否对齐。
-- 仓库 `sync` 会维护该仓库 `.git/info/exclude` 里由本工具管理的一段，把新链入的 `.agents/skills/<名字>` 排除出版本库。带 `--target` 或 `--target-url` 时，这次链入的宿主软件路径同样排除。下次不带这两个旗标时，那些宿主软件路径的 exclude 行留下。`sync --global` 不改 exclude。
+- 仓库 `sync` 会维护该仓库 `.git/info/exclude` 里由本工具管理的一段，把新链入的 `.agents/skills/<名字>` 排除出版本库。`locale` 且技能地址就是当前这条真实目录时不写入 exclude。带 `--target` 或 `--target-url` 时，这次链入的宿主软件路径同样排除。下次不带这两个旗标时，那些宿主软件路径的 exclude 行留下。`sync --global` 不改 exclude。
 - 工作区 `sync` 重写 `.agents/skill-lock.json`，`sync --global` 重写全局工作区的 `skill-lock.json`。可以提交，不写入 exclude。
 - 配置里去掉的链接，下次 `sync` 时删除。
 - 新链入的技能从下一次 Agent 对话开始可用。

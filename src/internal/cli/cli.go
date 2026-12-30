@@ -64,7 +64,7 @@ func refusePackLink(dest string) int {
 	return 2
 }
 
-func installLocal(library, src, ref string, unlock bool) int {
+func installLocal(library, src, packName, ref string, migrate, unlock bool) int {
 	src = lib.Resolve(lib.ExpandUser(src))
 	if !lib.IsDir(src) {
 		fmt.Printf("目录不存在: %s\n", src)
@@ -75,12 +75,18 @@ func installLocal(library, src, ref string, unlock bool) int {
 		fmt.Println("不能把库目录本身或库内目录再装进库")
 		return 2
 	}
-	kind, err := lib.ClassifySource(src)
+	kind, members, skipped, err := lib.ScanLocal(src)
 	if err != nil {
 		fmt.Println(err.Error())
 		return 2
 	}
-	packName := filepath.Base(src)
+	if packName == "" {
+		packName, err = lib.LocalPackageName(src)
+		if err != nil {
+			fmt.Println(err.Error())
+			return 2
+		}
+	}
 	if !lib.ValidName(packName) {
 		fmt.Printf("非法包名: %s\n", packName)
 		return 2
@@ -89,52 +95,163 @@ func installLocal(library, src, ref string, unlock bool) int {
 	if code := refusePackLink(dest); code != 0 {
 		return code
 	}
-	existed := lib.IsDir(dest)
-	if !existed {
-		if err := os.MkdirAll(library, 0o755); err != nil {
-			fmt.Println(err.Error())
-			return 1
-		}
-		var copyErr error
-		if kind == "single" {
-			if err := os.Mkdir(dest, 0o755); err != nil {
-				fmt.Println(err.Error())
-				return 1
+	rec, known := gitpack.LookupPack(library, packName)
+	inLibrary := gitpack.PackMigrated(library, packName)
+	source := gitpack.SourceURL{URL: src, Kind: kind}
+	if known && rec.Kind == "remote" {
+		fmt.Fprintf(os.Stderr, "同名技能来源不同: %s\n", packName)
+		return 2
+	}
+	if known && !hasRecordedSource(rec.URL, src) && packName != "" {
+		// appending a new address is allowed when the caller named the pack
+	}
+	if known {
+		for name, path := range members {
+			if old := rec.Skills[name]; old != "" && !gitpack.SameLocal(old, path) && !gitpack.SameLocal(old, filepath.Join(dest, name)) {
+				fmt.Fprintf(os.Stderr, "同名技能来源不同: %s/%s\n", packName, name)
+				return 2
 			}
-			copyErr = lib.CopyInstall(src, filepath.Join(dest, packName))
-		} else {
-			copyErr = lib.CopyInstall(src, dest)
-		}
-		if copyErr != nil {
-			if lib.Exists(dest) && symlink.Target(dest) == "" {
-				_ = lib.RemoveTree(dest)
-			}
-			fmt.Println(copyErr.Error())
-			return 1
 		}
 	}
+	needMigrate := migrate && (!inLibrary || missingLibrarySkills(dest, members))
+	if needMigrate {
+		if err := migrateMembers(dest, kind, packName, members); err != nil {
+			fmt.Println(err.Error())
+			return 1
+		}
+		inLibrary = true
+	}
 	if ref != "" {
+		if !inLibrary {
+			fmt.Println("本机目录未迁入，无法检出")
+			return 2
+		}
 		if err := gitpack.CheckoutRef(dest, ref); err != nil {
 			fmt.Println(err.Error())
-			if !existed && lib.Exists(dest) && symlink.Target(dest) == "" {
-				_ = lib.RemoveTree(dest)
-			}
 			return 2
 		}
 	}
+	urls := map[string]string{}
+	if inLibrary {
+		info, err := lib.Inspect(dest)
+		if err != nil {
+			fmt.Println(err.Error())
+			return 1
+		}
+		for _, skill := range info.Skills {
+			dir := info.Members[skill]
+			if dir == "" {
+				dir = filepath.Join(dest, skill)
+			}
+			urls[skill] = dir
+		}
+		source.URL = dest
+		if kind == "pick" && len(info.Skills) == 1 {
+			source.URL = info.Members[info.Skills[0]]
+		}
+	} else {
+		for name, path := range members {
+			urls[name] = path
+		}
+	}
 	headline := "已安装"
-	if existed && ref == "" {
+	if known && !needMigrate {
 		headline = "库里已有包"
-	} else if existed {
-		headline = "已检出"
 	}
-	if code := printInstalled(dest, packName, headline, true); code != 0 {
-		return code
+	fmt.Printf("%s %s (locale)\n", headline, packName)
+	names := make([]string, 0, len(urls))
+	for name := range urls {
+		names = append(names, name)
 	}
-	if existed && ref == "" {
+	lib.SortFold(names)
+	for _, name := range names {
+		fmt.Printf("  - %s\n", name)
+	}
+	for _, name := range skipped {
+		fmt.Printf("  跳过联接 %s\n", name)
+	}
+	if known && !needMigrate && hasRecordedSource(rec.URL, src) && !migrate {
 		fmt.Println("跳过复制")
 	}
-	return writeInstallLock(library, packName, nil, nil, gitpack.SourceURL{}, unlock)
+	if unlock {
+		return 0
+	}
+	if err := gitpack.RecordLocale(library, packName, []gitpack.SourceURL{source}, urls); err != nil {
+		fmt.Println(err.Error())
+		return 1
+	}
+	if inLibrary {
+		if err := gitpack.RewriteLocaleLibrary(library, packName); err != nil {
+			fmt.Println(err.Error())
+			return 1
+		}
+	}
+	if err := gitpack.WriteLock(library, nil, nil, nil, false); err != nil {
+		fmt.Println(err.Error())
+		return 1
+	}
+	fmt.Printf("lock: %s\n", gitpack.LockPath(library))
+	return 0
+}
+
+func hasRecordedSource(urls []gitpack.SourceURL, src string) bool {
+	for _, item := range urls {
+		if gitpack.SameLocal(item.URL, src) {
+			return true
+		}
+	}
+	return false
+}
+
+func missingLibrarySkills(dest string, members map[string]string) bool {
+	for name := range members {
+		if !lib.IsDir(filepath.Join(dest, name)) {
+			return true
+		}
+	}
+	return false
+}
+
+type movedSkill struct {
+	src  string
+	dest string
+}
+
+func migrateMembers(dest, kind, packName string, members map[string]string) error {
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		return err
+	}
+	var moved []movedSkill
+	rollback := func() {
+		for i := len(moved) - 1; i >= 0; i-- {
+			_ = lib.MoveTree(moved[i].dest, moved[i].src)
+		}
+	}
+	names := make([]string, 0, len(members))
+	for name := range members {
+		names = append(names, name)
+	}
+	lib.SortFold(names)
+	for _, name := range names {
+		src := members[name]
+		target := filepath.Join(dest, name)
+		if kind == "pick" {
+			target = filepath.Join(dest, packName)
+			if name != packName {
+				target = filepath.Join(dest, name)
+			}
+		}
+		if lib.Exists(target) {
+			rollback()
+			return fmt.Errorf("技能库已有技能文件夹: %s", target)
+		}
+		if err := lib.MoveTree(src, target); err != nil {
+			rollback()
+			return err
+		}
+		moved = append(moved, movedSkill{src: src, dest: target})
+	}
+	return nil
 }
 
 func installGit(library, raw, packName string, unlock bool) int {
@@ -326,7 +443,7 @@ func swapDrops(dest, packName string, drops []gitpack.Drop, progress bool) (adde
 	return added, err
 }
 
-func installSpec(library, spec, packName string, unlock bool) (code int) {
+func installSpec(library, spec, packName string, unlock, migrate bool) (code int) {
 	gitpack.BeginInstallLog()
 	defer gitpack.EndInstallLog()
 	gitpack.AppendInstallLog("安装 " + strings.TrimSpace(spec))
@@ -336,12 +453,12 @@ func installSpec(library, spec, packName string, unlock bool) (code int) {
 	url, ref := gitpack.ParseSpec(spec)
 	local := lib.ExpandUser(url)
 	if lib.IsDir(local) {
-		if packName != "" {
-			fmt.Fprintln(os.Stderr, "本地路径不接受 --package")
-			gitpack.AppendInstallLog("本地路径不接受 --package")
-			return 2
-		}
-		return installLocal(library, local, ref, unlock)
+		return installLocal(library, local, packName, ref, migrate, unlock)
+	}
+	if migrate {
+		fmt.Fprintln(os.Stderr, "Git 地址不接受 --migrate")
+		gitpack.AppendInstallLog("Git 地址不接受 --migrate")
+		return 2
 	}
 	if _, err := gitpack.ParseRemote(url); err == nil {
 		return installGit(library, url, packName, unlock)
@@ -453,7 +570,7 @@ func workspacePlan(library string, entries []string) (map[string]string, []strin
 
 func printLibrary(library string) {
 	fmt.Printf("库: %s\n", library)
-	packs, _ := gitpack.PackDirs(library)
+	packs, _ := gitpack.PackKnown(library)
 	if len(packs) == 0 {
 		fmt.Println("  （空）")
 		return
@@ -466,12 +583,12 @@ func printLibrary(library string) {
 	nameW, kindW := 0, 0
 	for _, name := range packs {
 		item := row{name: name}
-		info, err := lib.Inspect(filepath.Join(library, name))
+		kind, skills, err := packListing(library, name)
 		if err != nil {
 			item.err = err.Error()
 		} else {
-			item.kind = shownKind(library, name, info)
-			item.skills = info.Skills
+			item.kind = kind
+			item.skills = skills
 		}
 		rows = append(rows, item)
 		nameW = max(nameW, displayWidth(item.name))
@@ -526,13 +643,38 @@ func padLeft(s string, width int) string {
 	return s
 }
 
+func packListing(library, name string) (string, []string, error) {
+	pack := filepath.Join(library, name)
+	if lib.IsDir(pack) && symlink.Target(pack) == "" {
+		info, err := lib.Inspect(pack)
+		if err != nil {
+			return "", nil, err
+		}
+		return shownKind(library, name, info), info.Skills, nil
+	}
+	rec, ok := gitpack.LookupPack(library, name)
+	if !ok {
+		return "", nil, fmt.Errorf("库里没有包: %s", name)
+	}
+	skills := make([]string, 0, len(rec.Skills))
+	for skill := range rec.Skills {
+		skills = append(skills, skill)
+	}
+	lib.SortFold(skills)
+	kind := rec.Kind
+	if kind == "" {
+		kind = "locale"
+	}
+	return kind, skills, nil
+}
+
 func cmdList(library, packName string) int {
 	if !lib.IsDir(library) {
 		fmt.Printf("skill 库不存在: %s\n", library)
 		return 2
 	}
 	if packName == "" {
-		packs, _ := gitpack.PackDirs(library)
+		packs, _ := gitpack.PackKnown(library)
 		if len(packs) == 0 {
 			fmt.Println("（空）")
 			return 0
@@ -543,8 +685,8 @@ func cmdList(library, packName string) int {
 		rows := make([]row, 0, len(packs))
 		nameW, kindW, countW := 0, 0, 0
 		for _, name := range packs {
-			info, _ := lib.Inspect(filepath.Join(library, name))
-			item := row{name: name, kind: shownKind(library, name, info), count: strconv.Itoa(len(info.Skills))}
+			kind, skills, _ := packListing(library, name)
+			item := row{name: name, kind: kind, count: strconv.Itoa(len(skills))}
 			rows = append(rows, item)
 			nameW = max(nameW, displayWidth(item.name))
 			kindW = max(kindW, displayWidth(item.kind))
@@ -559,18 +701,17 @@ func cmdList(library, packName string) int {
 		fmt.Printf("非法包名: %s\n", packName)
 		return 2
 	}
-	pack := filepath.Join(library, packName)
-	if !lib.IsDir(pack) || symlink.Target(pack) != "" {
+	kind, skills, err := packListing(library, packName)
+	if err != nil {
 		fmt.Printf("库里没有包: %s\n", packName)
 		return 1
 	}
-	info, _ := lib.Inspect(pack)
-	fmt.Printf("%s  %s\n", packName, shownKind(library, packName, info))
-	if len(info.Skills) == 0 {
+	fmt.Printf("%s  %s\n", packName, kind)
+	if len(skills) == 0 {
 		fmt.Println("  （无技能）")
 		return 0
 	}
-	for _, skill := range info.Skills {
+	for _, skill := range skills {
 		fmt.Printf("  %s\n", skill)
 	}
 	return 0
@@ -817,7 +958,7 @@ func installDeclaredMissing(library string, entries []string, lockPath string) i
 			continue
 		}
 		for _, item := range source.URLs {
-			if next := installSpec(library, item.URL, name, false); next > code {
+			if next := installSpec(library, item.URL, name, false, false); next > code {
 				code = next
 			}
 		}
@@ -1146,6 +1287,9 @@ func upgradePack(library, spec string) int {
 		fmt.Printf("非法包名: %s\n", spec)
 		return 2
 	}
+	if gitpack.EffectiveKind(library, packName) == "locale" || (!gitpack.PackMigrated(library, packName) && localeLocked(library, packName)) {
+		return upgradeLocale(library, packName, skillName, one)
+	}
 	dest := filepath.Join(library, packName)
 	if !lib.IsDir(dest) || symlink.Target(dest) != "" {
 		fmt.Fprintf(os.Stderr, "没有这个技能: %s\n", spec)
@@ -1306,6 +1450,107 @@ func upgradePack(library, spec string) int {
 	return 0
 }
 
+func localeLocked(library, packName string) bool {
+	rec, ok := gitpack.LookupPack(library, packName)
+	return ok && rec.Kind == "locale"
+}
+
+func upgradeLocale(library, packName, skillName string, one bool) int {
+	rec, ok := gitpack.LookupPack(library, packName)
+	migrated := gitpack.PackMigrated(library, packName)
+	if !ok && !migrated {
+		fmt.Fprintf(os.Stderr, "没有这个技能: %s\n", packName)
+		return 2
+	}
+	skills := map[string]string{}
+	if migrated {
+		info, err := lib.Inspect(filepath.Join(library, packName))
+		if err != nil {
+			fmt.Println(err.Error())
+			return 1
+		}
+		for _, name := range info.Skills {
+			dir := info.Members[name]
+			if dir == "" {
+				dir = filepath.Join(library, packName, name)
+			}
+			skills[name] = dir
+		}
+	} else {
+		for name, url := range rec.Skills {
+			skills[name] = url
+		}
+	}
+	if one {
+		url := skills[skillName]
+		if url == "" {
+			url = gitpack.SkillURL(library, packName, skillName)
+		}
+		if url == "" {
+			fmt.Fprintf(os.Stderr, "没有这个技能: %s:%s\n", packName, skillName)
+			return 2
+		}
+		if !migrated && (!lib.IsDir(url) || !lib.IsFile(filepath.Join(url, "SKILL.md"))) {
+			fmt.Fprintf(os.Stderr, "源路径不在: %s\n", url)
+			return 1
+		}
+		fmt.Printf("未变化 %s:%s\n", packName, skillName)
+		return 0
+	}
+	if !migrated {
+		next := map[string]string{}
+		for _, source := range rec.URL {
+			if source.Kind == "pick" {
+				if !lib.IsDir(source.URL) || !lib.IsFile(filepath.Join(source.URL, "SKILL.md")) {
+					fmt.Fprintf(os.Stderr, "源路径不在: %s\n", source.URL)
+					return 1
+				}
+				next[filepath.Base(source.URL)] = source.URL
+				continue
+			}
+			if !lib.IsDir(source.URL) {
+				fmt.Fprintf(os.Stderr, "源路径不在: %s\n", source.URL)
+				return 1
+			}
+			_, members, _, err := lib.RealMembers(source.URL)
+			if err != nil {
+				fmt.Println(err.Error())
+				return 1
+			}
+			for name, dir := range members {
+				next[name] = dir
+			}
+		}
+		if len(rec.URL) == 0 {
+			next = skills
+		}
+		for name := range next {
+			if _, existed := skills[name]; !existed {
+				fmt.Printf("已安装 %s:%s\n", packName, name)
+			} else {
+				fmt.Printf("未变化 %s:%s\n", packName, name)
+			}
+		}
+		skills = next
+	} else {
+		for name := range skills {
+			fmt.Printf("未变化 %s:%s\n", packName, name)
+		}
+		if err := gitpack.RewriteLocaleLibrary(library, packName); err != nil {
+			fmt.Println(err.Error())
+			return 1
+		}
+		fmt.Printf("lock: %s\n", gitpack.LockPath(library))
+		return 0
+	}
+	if err := gitpack.ReplaceLocaleSkills(library, packName, skills); err != nil {
+		fmt.Println(err.Error())
+		return 1
+	}
+	fmt.Printf("lock: %s\n", gitpack.LockPath(library))
+	return 0
+}
+
 func splitUpgrade(spec string) (string, string, bool) {
 	pack, skill, ok := strings.Cut(spec, ":")
 	if !ok {
@@ -1371,7 +1616,16 @@ func initSelectionEntries(library, skillsFolder string) ([]string, []string, err
 		}
 	}
 	var replace []string
+	var migrated []movedSkill
+	rollback := func() {
+		for i := len(migrated) - 1; i >= 0; i-- {
+			_ = lib.MoveTree(migrated[i].dest, migrated[i].src)
+		}
+	}
 	for _, item := range realInstalls {
+		if item.replace == "" {
+			continue
+		}
 		if !lib.IsDir(item.src) {
 			continue
 		}
@@ -1384,15 +1638,16 @@ func initSelectionEntries(library, skillsFolder string) ([]string, []string, err
 		}
 		dest := filepath.Join(library, packName)
 		if !lib.IsDir(dest) && symlink.Target(dest) == "" {
-			if code := installLocal(library, item.src, "", false); code != 0 {
+			if code := installLocal(library, item.src, packName, "", true, false); code != 0 {
+				rollback()
 				return nil, nil, fmt.Errorf("未能收进技能库: %s", packName)
 			}
+			migrated = append(migrated, movedSkill{src: item.src, dest: filepath.Join(dest, packName)})
+		} else if item.replace != "" {
+			replace = append(replace, item.replace)
 		}
 		if byPack[packName] == nil {
 			byPack[packName] = map[string]bool{}
-		}
-		if item.replace != "" {
-			replace = append(replace, item.replace)
 		}
 	}
 	packNames := make([]string, 0, len(byPack))
@@ -1544,11 +1799,11 @@ func Main(argv []string) int {
 	}
 	switch cmd {
 	case "install":
-		unlock, packName, spec, errCode := parseInstall(args)
+		unlock, packName, spec, migrate, errCode := parseInstall(args)
 		if errCode != 0 {
 			return errCode
 		}
-		return installSpec(library, spec, packName, unlock)
+		return installSpec(library, spec, packName, unlock, migrate)
 	case "package-name":
 		return cmdPackageName(args)
 	case "remove":
@@ -1623,40 +1878,53 @@ func Main(argv []string) int {
 	}
 }
 
-func parseInstall(args []string) (bool, string, string, int) {
+func parseInstall(args []string) (bool, string, string, bool, int) {
 	unlock := false
+	migrate := false
 	packName := ""
 	var specs []string
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--unlock":
 			unlock = true
+		case "--migrate":
+			migrate = true
 		case "--package":
 			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
 				fmt.Fprintln(os.Stderr, "缺少 --package 的值")
-				return false, "", "", 2
+				return false, "", "", false, 2
 			}
 			packName = args[i+1]
 			i++
 		default:
 			if strings.HasPrefix(args[i], "-") {
 				fmt.Fprintf(os.Stderr, "无法识别的参数: %s\n", args[i])
-				return false, "", "", 2
+				return false, "", "", false, 2
 			}
 			specs = append(specs, args[i])
 		}
 	}
 	if len(specs) != 1 {
 		fmt.Fprintln(os.Stderr, "install 需要一个目录或 Git URL")
-		return false, "", "", 2
+		return false, "", "", false, 2
 	}
-	return unlock, packName, specs[0], 0
+	return unlock, packName, specs[0], migrate, 0
 }
 
 func cmdPackageName(args []string) int {
 	if len(args) != 1 || strings.HasPrefix(args[0], "-") {
-		fmt.Fprintln(os.Stderr, "package-name 需要一个 Git 地址")
+		fmt.Fprintln(os.Stderr, "package-name 需要一个 Git 地址或本机目录")
 		return 2
+	}
+	local := lib.ExpandUser(args[0])
+	if lib.IsDir(local) {
+		name, err := lib.LocalPackageName(local)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err.Error())
+			return 2
+		}
+		fmt.Println(name)
+		return 0
 	}
 	remote, err := gitpack.ParseRemote(args[0])
 	if err != nil {
@@ -1750,7 +2018,7 @@ func printCommandHelp(cmd string) int {
 var commandHelp = map[string]string{
 	"init": `初始化技能管理体系
 
-扫描全局工作区里已有的技能，收进技能库，写好技能声明，再链回全局工作区。库里已有同名包时不覆盖技能库，链接指向库里原来的包。
+扫描全局工作区里已有的技能，把 locale 真实目录迁入技能库，写好技能声明，再链回全局工作区。库里已有同名包时不覆盖技能库，链接指向库里原来的包。
 
 用法:
   skill-manager init`,
@@ -1768,25 +2036,28 @@ var commandHelp = map[string]string{
   skill-manager search <检索词>`,
 	"install": `安装技能到技能库
 
-本机目录按原样复制。Git 地址在 /tree/<分支>/ 或 /-/tree/<分支>/ 之后还有路径时，只复制那一个技能文件夹。只到分支时，只取仓库 skills/ 的直接子目录。本机有 git 时浅克隆并只检出这些目录，也可以装 GitHub 以外的 https 仓库。没有 git 时只从 GitHub 取这些目录。包里不留下 .git。过程追加写到系统临时目录的 skill-manager-install.log。
+本机目录默认不迁入技能库，只写锁定。--migrate 把真实技能文件夹移动进技能库并删除原地址。Git 地址在 /tree/<分支>/ 或 /-/tree/<分支>/ 之后还有路径时，只复制那一个技能文件夹。只到分支时，只取仓库 skills/ 的直接子目录。本机有 git 时浅克隆并只检出这些目录，也可以装 GitHub 以外的 https 仓库。没有 git 时只从 GitHub 取这些目录。包里不留下 .git。过程追加写到系统临时目录的 skill-manager-install.log。
 
 用法:
-  skill-manager install [--unlock] [--package <包名>] <本机目录或 Git URL>
+  skill-manager install [--unlock] [--package <包名>] [--migrate] <本机目录或 Git URL>
 
 --package
-  指定包名。省略时从 Git 地址推导。本机目录不接受此旗标。
+  指定包名。省略时从 Git 地址或本机目录推导。可更新已有包。
+
+--migrate
+  把本机技能移动进技能库并删除原地址。Git 地址不接受。
 
 --unlock
   跳过锁定。本机目录带 #ref 时检出仍然做。`,
-	"package-name": `从 Git 地址推导包名
+	"package-name": `从 Git 地址或本机目录推导包名
 
 只把包名写到标准输出。不安装，不建目录，不写锁定。
 
 用法:
-  skill-manager package-name <Git地址>`,
+  skill-manager package-name <Git地址或本机目录>`,
 	"upgrade": `更新技能库中的技能
 
-按锁定里的安装地址比较 Git 树哈希。相同则不下载文件。没有哈希或树哈希不同则下载并覆盖。没有地址的跳过。不读包里的 .git。
+按锁定里的安装地址更新。Git 地址比较树哈希。相同则不下载文件。没有哈希或树哈希不同则下载并覆盖。locale 未迁入时只刷新锁定名单。没有地址的跳过。不读包里的 .git。
 
 用法:
   skill-manager upgrade <包名>

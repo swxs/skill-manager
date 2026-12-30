@@ -306,11 +306,11 @@ func TestInstallAddLinkStatusRemoveAndLF(t *testing.T) {
 	if code, output := runCLI(t, library, "install", source); code != 0 {
 		t.Fatal(output)
 	}
-	installed := filepath.Join(library, "demo")
-	for _, name := range []string{"__pycache__", ".venv", "node_modules", ".DS_Store", ".skill-lock.json"} {
-		if _, err := os.Stat(filepath.Join(installed, name)); !os.IsNotExist(err) {
-			t.Fatal(name, err)
-		}
+	if _, err := os.Stat(filepath.Join(library, "demo")); !os.IsNotExist(err) {
+		t.Fatal("default local install should not copy", err)
+	}
+	if _, err := os.Stat(filepath.Join(source, "one", "SKILL.md")); err != nil {
+		t.Fatal(err)
 	}
 	lockBytes, err := os.ReadFile(filepath.Join(library, ".skill-lock.json"))
 	if err != nil || bytes.Contains(lockBytes, []byte("\r")) || !bytes.HasSuffix(lockBytes, []byte("\n")) {
@@ -353,7 +353,7 @@ func TestInstallAddLinkStatusRemoveAndLF(t *testing.T) {
 	if code, output := runCLI(t, library, "remove", "--root", repo, "demo"); code != 0 {
 		t.Fatal(output)
 	}
-	if _, err := os.Stat(installed); err != nil {
+	if _, err := os.Stat(filepath.Join(source, "one", "SKILL.md")); err != nil {
 		t.Fatal(err)
 	}
 	raw, err = os.ReadFile(selection)
@@ -429,7 +429,10 @@ func TestInstallKeepsGitAndLockMetadata(t *testing.T) {
 	}
 	pack := lock["packs"].(map[string]any)["demo"].(map[string]any)
 	skills, _ := pack["skills"].(map[string]any)
-	if len(skills) != 0 || pack["revision"] != nil || pack["ref"] != nil || pack["source"] != nil {
+	if pack["kind"] != "locale" || len(skills) != 2 || pack["revision"] != nil || pack["ref"] != nil || pack["source"] != nil {
+		t.Fatal(pack)
+	}
+	if lockSkillURL(t, skills, "one") == "" || lockSkillURL(t, skills, "two") == "" {
 		t.Fatal(pack)
 	}
 }
@@ -452,7 +455,7 @@ func TestAddGitURLFetchesThenWritesConfig(t *testing.T) {
 	if code != 0 {
 		t.Fatal(output)
 	}
-	if !lib.IsDir(filepath.Join(library, "upstream")) {
+	if rec, ok := gitpack.LookupPack(library, "upstream"); !ok || rec.Kind != "locale" {
 		t.Fatal("missing upstream")
 	}
 	if _, err := os.Stat(filepath.Join(repo, ".agents", "skills.json")); !os.IsNotExist(err) {
@@ -562,7 +565,10 @@ func TestInstallUnlockSkipsLock(t *testing.T) {
 	if code, output := runCLI(t, library, "install", "--unlock", source); code != 0 {
 		t.Fatal(output)
 	}
-	if _, err := os.Stat(filepath.Join(library, "demo", "one", "SKILL.md")); err != nil {
+	if _, err := os.Stat(filepath.Join(source, "one", "SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(library, "demo")); !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(library, ".skill-lock.json")); !os.IsNotExist(err) {
@@ -577,7 +583,7 @@ func TestInstallExistingSkipsCopy(t *testing.T) {
 	if code, output := runCLI(t, library, "install", source); code != 0 {
 		t.Fatal(output)
 	}
-	marker := filepath.Join(library, "demo", "one", "SKILL.md")
+	marker := filepath.Join(source, "one", "SKILL.md")
 	if err := os.WriteFile(marker, []byte("kept\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -587,6 +593,9 @@ func TestInstallExistingSkipsCopy(t *testing.T) {
 	text, err := os.ReadFile(marker)
 	if err != nil || string(text) != "kept\n" {
 		t.Fatalf("%q %v", text, err)
+	}
+	if _, err := os.Stat(filepath.Join(library, "demo")); !os.IsNotExist(err) {
+		t.Fatal(err)
 	}
 }
 
@@ -632,7 +641,7 @@ func TestRemoveDeletesExactEntryOnly(t *testing.T) {
 	if len(items) != 1 || items[0] != "demo:one" {
 		t.Fatal(got)
 	}
-	if _, err := os.Stat(filepath.Join(library, "demo")); err != nil {
+	if _, err := os.Stat(filepath.Join(source, "one", "SKILL.md")); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -712,12 +721,15 @@ func TestInstallChecksOutRefAndRefusesDirty(t *testing.T) {
 	}
 	git(t, source, "add", ".")
 	git(t, source, "commit", "-m", "v2")
-	if code, output := runCLI(t, library, "install", source); code != 0 {
+	installed := filepath.Join(library, "demo")
+	if err := lib.CopyInstall(source, installed); err != nil {
+		t.Fatal(err)
+	}
+	if code, output := runCLI(t, library, "lock"); code != 0 {
 		t.Fatal(output)
 	}
-	installed := filepath.Join(library, "demo")
 	headV2 := gitOutput(t, installed, "rev-parse", "HEAD")
-	if code, output := runCLI(t, library, "install", source+"#v1"); code != 0 {
+	if code, output := runCLI(t, library, "install", "--migrate", source+"#v1"); code != 0 {
 		t.Fatal(output)
 	}
 	headV1 := gitOutput(t, installed, "rev-parse", "HEAD")
@@ -728,7 +740,7 @@ func TestInstallChecksOutRefAndRefusesDirty(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(installed, "one", "SKILL.md"), []byte("dirty\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	code, output := runCLI(t, library, "install", source+"#main")
+	code, output := runCLI(t, library, "install", "--migrate", source+"#main")
 	if code == 0 || !bytes.Contains([]byte(output), []byte("不干净")) {
 		t.Fatal(code, output)
 	}
@@ -1515,15 +1527,14 @@ func TestLocalInstallSkipsUpgradeAddress(t *testing.T) {
 	root, _, library := withHome(t)
 	source := filepath.Join(root, "sources", "demo")
 	writeSkill(t, filepath.Join(source, "one"))
-	code, _, errOut := runCLIStreams(t, library, "install", "--package", "other", source)
-	if code != 2 || errOut != "本地路径不接受 --package\n" {
-		t.Fatalf("code %d err %q", code, errOut)
+	if code, output := runCLI(t, library, "install", "--package", "other", source); code != 0 {
+		t.Fatal(output)
 	}
 	if code, output := runCLI(t, library, "install", source); code != 0 {
 		t.Fatal(output)
 	}
 	code, out, errOut := runCLIStreams(t, library, "upgrade", "demo")
-	if code != 0 || errOut != "" || out != "没有安装地址: demo:one\n" {
+	if code != 0 || errOut != "" || !bytes.Contains([]byte(out), []byte("未变化 demo:one")) {
 		t.Fatalf("code %d out %q err %q", code, out, errOut)
 	}
 }
@@ -1626,7 +1637,14 @@ func TestGitInstallAdoptsRemote(t *testing.T) {
 	lock := readLockMap(t, library)
 	pack := lock["packs"].(map[string]any)["demo"].(map[string]any)
 	urls, _ := pack["url"].([]any)
-	if pack["kind"] != "remote" || len(urls) != 1 || urls[0].(map[string]any)["kind"] != "pick" || urls[0].(map[string]any)["url"] != raw {
+	found := false
+	for _, item := range urls {
+		rec := item.(map[string]any)
+		if rec["kind"] == "pick" && rec["url"] == raw {
+			found = true
+		}
+	}
+	if pack["kind"] != "remote" || !found {
 		t.Fatal(pack)
 	}
 }

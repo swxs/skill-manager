@@ -1,5 +1,13 @@
 # 变更记录
 
+## [0.6.2]
+
+- 本机 `install` 默认不迁入技能库，锁定记下包级和技能的本机地址。`--migrate` 把技能移动进技能库并删除原地址。`--package` 可指定包名并更新已有包
+- `init` 把全局工作区里的 locale 真实目录迁入技能库，再链回
+- `upgrade` 可按已记录的 pack 源把新子技能写入锁定。未迁入时不移动文件
+- `list`、`add`、`sync` 能处理只记在锁定里的 locale 包。未迁入时链到源路径；目标已是该真实目录时视为对齐，且不写入 exclude
+- `package-name` 接受本机目录
+
 ## [0.6.1]
 
 - `sync` 与 `status` 可用 `--target` 指定宿主软件，用 `--target-url` 指定自定义目录。不带这两个旗标时仍只整理 `.agents/skills`。`workbuddy`、`codebuddy`、`claude` 链到各自技能目录，已读取 `.agents/skills` 的宿主软件不另链特殊路径
