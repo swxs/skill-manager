@@ -1153,7 +1153,7 @@ func selectionFile(root string, useGlobal bool) (string, string, []string, int) 
 			fmt.Println(err.Error())
 			return "", "", nil, 1
 		}
-		comment := "// global 技能。运行 /skill-manager sync --global。"
+		comment := "// 全局技能包。使用 `/skill-manager sync --global` 同步。"
 		if !lib.IsFile(path) {
 			return path, comment, nil, 0
 		}
@@ -1169,7 +1169,7 @@ func selectionFile(root string, useGlobal bool) (string, string, []string, int) 
 		return "", "", nil, 2
 	}
 	path := filepath.Join(root, ".agents", lib.ConfigName)
-	comment := "// 启用的技能包。包名加载整包，包名:技能名 只加载一个。运行 /skill-manager sync。"
+	comment := "// 前往 https://github.com/swxs/skill-manager/releases 安装技能\n// 工作区技能包。使用 `/skill-manager sync` 同步。"
 	entries, ok, err := loadSelection(root)
 	if err != nil {
 		fmt.Println(err.Error())
@@ -1447,7 +1447,7 @@ func upgradePack(library, spec string) int {
 	if updated > 0 {
 		fmt.Printf("已升级 %s\n", spec)
 	}
-	return 0
+	return finishUpgrade(library, packName, 0)
 }
 
 func localeLocked(library, packName string) bool {
@@ -1495,7 +1495,7 @@ func upgradeLocale(library, packName, skillName string, one bool) int {
 			return 1
 		}
 		fmt.Printf("未变化 %s:%s\n", packName, skillName)
-		return 0
+		return finishUpgrade(library, packName, 0)
 	}
 	if !migrated {
 		next := map[string]string{}
@@ -1541,14 +1541,14 @@ func upgradeLocale(library, packName, skillName string, one bool) int {
 			return 1
 		}
 		fmt.Printf("lock: %s\n", gitpack.LockPath(library))
-		return 0
+		return finishUpgrade(library, packName, 0)
 	}
 	if err := gitpack.ReplaceLocaleSkills(library, packName, skills); err != nil {
 		fmt.Println(err.Error())
 		return 1
 	}
 	fmt.Printf("lock: %s\n", gitpack.LockPath(library))
-	return 0
+	return finishUpgrade(library, packName, 0)
 }
 
 func splitUpgrade(spec string) (string, string, bool) {
@@ -1724,7 +1724,7 @@ func cmdInit(library string) int {
 		fmt.Println(err.Error())
 		return 1
 	}
-	comment := "// global 技能。运行 /skill-manager sync --global。"
+	comment := "// 全局技能包。使用 `/skill-manager sync --global` 同步。"
 	if err := writeSelection(path, entries, comment); err != nil {
 		fmt.Println(err.Error())
 		return 1

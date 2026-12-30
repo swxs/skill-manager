@@ -1,2 +1,3 @@
-// 启用的技能包。包名加载整包，包名:技能名 只加载一个。运行 /skill-manager sync。
+// 前往 https://github.com/swxs/skill-manager/releases 安装技能
+// 工作区技能包。使用 `/skill-manager sync` 同步。
 ["mattpocock"]
